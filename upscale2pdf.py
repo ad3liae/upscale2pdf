@@ -20,6 +20,8 @@ Upscale modes (--mode): by default only images narrower than --upscale-to (defau
 upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   screenshot  Nearest-neighbor, integer factor. Pixels are only duplicated. For screenshots.
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
+  edge        Edge-adaptive interpolation (FSR1-like EASU + RCAS, no AI, numpy). Smooth, sharp
+              edges for illustrations, line art, diagrams. Nothing is invented.
   illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
   * illust/photo let the AI invent detail. Do not use them where the exact content matters.
@@ -58,6 +60,7 @@ EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 MODES = {
     "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
     "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
+    "edge": "edge-adaptive interpolation (FSR1-like, no AI); smooth lines, nothing invented",
     "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
 }
@@ -276,7 +279,10 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None):
         k = scale if scale is not None else target / im.width
         size = (round(im.width * k), round(im.height * k))
         big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
-        if big is not None:
+        if mode == "edge":
+            from edge_upscale import edge_upscale  # needs numpy
+            out = edge_upscale(im, size)
+        elif big is not None:
             out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
         else:  # text mode, or AI unavailable
             out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)

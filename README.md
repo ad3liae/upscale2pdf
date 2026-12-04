@@ -44,10 +44,36 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 |---|---|---|---|
 | `screenshot` | Screenshots, tables/charts exported from software | Nearest-neighbor, integer factor (pixels duplicated) | Unchanged |
 | `text` | Scanned or photographed documents, tables, charts | Lanczos + mild sharpening | Practically unchanged |
+| `edge` | Illustrations, line art, diagrams, logos | Edge-adaptive interpolation (FSR1-like EASU + RCAS), no AI | Only interpolated, nothing invented |
 | `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 
 Do not use `illust` / `photo` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
+
+## Edge-adaptive upscaling (`edge`)
+
+A non-AI alternative to `illust`. It follows the idea of AMD FidelityFX Super Resolution 1.0
+(EASU + RCAS), re-implemented in numpy (`edge_upscale.py`):
+
+- For each output pixel it estimates the local edge direction from the neighbouring pixels and
+  interpolates with a kernel stretched along the edge and squeezed across it. Diagonal lines and
+  curves come out smooth instead of stair-stepped, and stay sharp.
+- Results are clamped to the range of the nearest source pixels, then sharpened without halos.
+- Large factors are done in 2x steps.
+
+It only interpolates existing pixels, so nothing is invented, and the result is deterministic.
+It works best on illustrations, line art, diagrams and logos. For small text in screenshots,
+`screenshot` usually reads better: `edge` can slightly distort tiny glyphs.
+
+Setup: only numpy (in `requirements.txt`), no GPU or model files.
+
+```
+pip install -r requirements.txt
+python3 upscale2pdf.py -o out.pdf ./imgs/ --mode edge              # small images up to 1920px wide
+python3 upscale2pdf.py -o out.pdf ./imgs/ --mode edge --scale 2    # every image x2
+```
+
+Speed: roughly 4 seconds for a 360x200 image to 1920px on a laptop CPU.
 
 ## AI super-resolution (`illust` / `photo`)
 
@@ -154,6 +180,9 @@ python3 upscale2pdf.py -o out.pdf ./imgs/ --sort mtime
 
 # For projection: crisp small screenshots, same width on every page
 python3 upscale2pdf.py -o slides.pdf ./imgs/ --mode screenshot --width 1000
+
+# Upscale illustrations without AI (smooth edges, nothing invented)
+python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode edge
 
 # Upscale illustrations with AI
 python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode illust
