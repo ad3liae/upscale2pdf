@@ -14,8 +14,10 @@ Usage:
   python3 upscale2pdf.py -o out.pdf ./imgs/ --sort mtime
   python3 upscale2pdf.py -o out.pdf ./imgs/ --width 1000         # same page width for every page
   python3 upscale2pdf.py -o out.pdf ./imgs/ --mode screenshot    # upscale small images to >= 1920px
+  python3 upscale2pdf.py -o out.pdf ./imgs/ --mode photo --scale 2  # upscale every image x2
 
-Upscale modes (--mode): only images narrower than --upscale-to (default 1920px) are upscaled.
+Upscale modes (--mode): by default only images narrower than --upscale-to (default 1920px) are
+upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   screenshot  Nearest-neighbor, integer factor. Pixels are only duplicated. For screenshots.
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
   illust      AI super-resolution (anime/illustration model). For illustrations.
@@ -33,6 +35,7 @@ Requires: pip install img2pdf   (installs Pillow too)
 import argparse
 import io
 import logging
+import math
 import re
 import sys
 from pathlib import Path
@@ -177,25 +180,30 @@ def sharpen(im, percent):
     return im.filter(f)
 
 
-def upscale(path: Path, target: int, mode: str, sr):
-    """If narrower than target, return (PNG bytes upscaled with mode, factor). Otherwise None."""
+def upscale(path: Path, mode: str, sr, target=None, scale=None):
+    """Upscale by a fixed factor (scale) or up to a width (target).
+
+    Returns (PNG bytes, factor), or None when nothing needs to be done.
+    """
     im = ImageOps.exif_transpose(Image.open(path))
-    if im.width >= target:
+    if scale is None and im.width >= target:
         return None
     if im.mode not in ("RGB", "RGBA", "L", "LA"):
         im = im.convert("RGBA" if "transparency" in im.info else "RGB")
 
     if mode == "screenshot":
-        k = -(-target // im.width)  # integer factor, rounded up
+        # integer factor only, rounded up
+        k = math.ceil(scale) if scale is not None else -(-target // im.width)
         out = im.resize((im.width * k, im.height * k), Image.NEAREST)
     else:
-        k = target / im.width
-        size = (target, round(im.height * k))
+        k = scale if scale is not None else target / im.width
+        size = (round(im.width * k), round(im.height * k))
         big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
         if big is not None:
-            out = big.resize(size, Image.LANCZOS)  # match the target from the model's fixed scale
+            out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
         else:  # text mode, or AI unavailable
             out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
+        k = out.width / im.width
     buf = io.BytesIO()
     out.save(buf, format="PNG")
     return buf.getvalue(), k
@@ -215,6 +223,9 @@ def main():
     ap.add_argument("--upscale-to", type=int, metavar="PX",
                     help="upscale only images narrower than PX (default 1920 with --mode; "
                          "without --mode implies screenshot)")
+    ap.add_argument("--scale", type=float, metavar="N",
+                    help="upscale every image by N (e.g. 2). Overrides --upscale-to. "
+                         "screenshot mode rounds N up to an integer. Without --mode implies screenshot")
     ap.add_argument("--model", help="super-resolution model for illust/photo (.pth/.safetensors). "
                                     "Defaults to the model for the mode")
     ap.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR),
@@ -231,9 +242,18 @@ def main():
     if not files:
         sys.exit("No images found")
 
-    if args.upscale_to and not args.mode:
+    if args.scale is not None:
+        if args.scale <= 1:
+            sys.exit("--scale must be greater than 1")
+        if args.upscale_to:
+            print("note: --scale is set, ignoring --upscale-to", file=sys.stderr)
+        args.upscale_to = None
+        if args.mode == "screenshot" and args.scale != int(args.scale):
+            print(f"note: screenshot mode uses integer factors, using x{math.ceil(args.scale)}",
+                  file=sys.stderr)
+    if (args.upscale_to or args.scale) and not args.mode:
         args.mode = "screenshot"
-    if args.mode and not args.upscale_to:
+    if args.mode and not args.upscale_to and args.scale is None:
         args.upscale_to = 1920
     sr = None
     if args.mode in AI_MODELS:
@@ -252,8 +272,8 @@ def main():
     for f in files:
         data = f.read_bytes()
         factor = 1
-        if args.upscale_to:
-            r = upscale(f, args.upscale_to, args.mode, sr)
+        if args.mode:
+            r = upscale(f, args.mode, sr, target=args.upscale_to, scale=args.scale)
             if r:
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
