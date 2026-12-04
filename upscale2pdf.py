@@ -20,14 +20,15 @@ Upscale modes (--mode): by default only images narrower than --upscale-to (defau
 upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   screenshot  Nearest-neighbor, integer factor. Pixels are only duplicated. For screenshots.
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
-  illust      AI super-resolution (anime/illustration model). For illustrations.
+  illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
   * illust/photo let the AI invent detail. Do not use them where the exact content matters.
   * illust/photo need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
       pip install spandrel        (uses the GPU via MPS on Apple Silicon, CUDA on NVIDIA)
-    Default models in models/ (from https://github.com/xinntao/Real-ESRGAN/releases):
-      RealESRGAN_x4plus_anime_6B.pth  (illust)
-      RealESRGAN_x4plus.pth           (photo)
+    Default models in models/ (the first one found is used):
+      illust: up2x-latest-conservative.pth   (Real-CUGAN, https://github.com/bilibili/ailab)
+              RealESRGAN_x4plus_anime_6B.pth (Real-ESRGAN, https://github.com/xinntao/Real-ESRGAN/releases)
+      photo:  RealESRGAN_x4plus.pth          (Real-ESRGAN)
     Use --model for another model (.pth / .safetensors). Only use models from trusted sources.
 
 Requires: pip install img2pdf   (installs Pillow too)
@@ -53,10 +54,14 @@ EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 MODES = {
     "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
     "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
-    "illust": "AI super-resolution (anime/illustration model); invents detail",
+    "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
 }
-AI_MODELS = {"illust": "RealESRGAN_x4plus_anime_6B.pth", "photo": "RealESRGAN_x4plus.pth"}
+# Default models per mode, in order of preference; the first one found in --model-dir is used.
+AI_MODELS = {
+    "illust": ["up2x-latest-conservative.pth", "RealESRGAN_x4plus_anime_6B.pth"],
+    "photo": ["RealESRGAN_x4plus.pth"],
+}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 
@@ -257,8 +262,11 @@ def main():
         args.upscale_to = 1920
     sr = None
     if args.mode in AI_MODELS:
-        model = (Path(args.model).expanduser() if args.model
-                 else Path(args.model_dir).expanduser() / AI_MODELS[args.mode])
+        if args.model:
+            model = Path(args.model).expanduser()
+        else:
+            cands = [Path(args.model_dir).expanduser() / n for n in AI_MODELS[args.mode]]
+            model = next((c for c in cands if c.is_file()), cands[0])
         sr = SR(model, args.tile)
         print(f"note: {args.mode} mode lets the AI invent detail. "
               "Do not use it where the exact content matters.")
