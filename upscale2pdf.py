@@ -20,20 +20,25 @@ Upscale modes (--mode): by default only images narrower than --upscale-to (defau
 upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   screenshot  Nearest-neighbor, integer factor. Pixels are only duplicated. For screenshots.
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
-  illust      AI super-resolution (anime/illustration model). For illustrations.
+  illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
   * illust/photo let the AI invent detail. Do not use them where the exact content matters.
   * illust/photo need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
       pip install spandrel        (uses the GPU via MPS on Apple Silicon, CUDA on NVIDIA)
-    Default models in models/ (from https://github.com/xinntao/Real-ESRGAN/releases):
-      RealESRGAN_x4plus_anime_6B.pth  (illust)
-      RealESRGAN_x4plus.pth           (photo)
-    Use --model for another model (.pth / .safetensors). Only use models from trusted sources.
+    Default models in models/ (the first one found is used):
+      illust: up2x-latest-conservative.pth   (Real-CUGAN, https://github.com/bilibili/ailab)
+              RealESRGAN_x4plus_anime_6B.pth (Real-ESRGAN, https://github.com/xinntao/Real-ESRGAN/releases)
+      photo:  RealESRGAN_x4plus.pth          (Real-ESRGAN)
+    Several models can live in models/. Pick one with --model (path, file name, or part of the name,
+    e.g. --model up4x), list them with --list-models, and set per-mode defaults in models/defaults.json:
+      {"illust": "up4x-latest-conservative", "photo": "4x-UltraSharp"}
+    Only use models from trusted sources (.pth files can execute code when loaded).
 
 Requires: pip install img2pdf   (installs Pillow too)
 """
 import argparse
 import io
+import json
 import logging
 import math
 import re
@@ -53,11 +58,83 @@ EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 MODES = {
     "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
     "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
-    "illust": "AI super-resolution (anime/illustration model); invents detail",
+    "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
 }
-AI_MODELS = {"illust": "RealESRGAN_x4plus_anime_6B.pth", "photo": "RealESRGAN_x4plus.pth"}
+# Default models per mode, in order of preference; the first one found in --model-dir is used.
+AI_MODELS = {
+    "illust": ["up2x-latest-conservative.pth", "RealESRGAN_x4plus_anime_6B.pth"],
+    "photo": ["RealESRGAN_x4plus.pth"],
+}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
+MODEL_EXTS = (".pth", ".safetensors")
+DEFAULTS_FILE = "defaults.json"  # optional, in --model-dir: {"illust": "<model>", "photo": "<model>"}
+
+
+def list_model_files(model_dir: Path):
+    if not model_dir.is_dir():
+        return []
+    return sorted((f for f in model_dir.iterdir()
+                   if f.is_file() and f.suffix.lower() in MODEL_EXTS), key=natural_key)
+
+
+def resolve_model(name: str, model_dir: Path) -> Path:
+    """Find a model by path, file name, or (part of) its name inside model_dir."""
+    p = Path(name).expanduser()
+    if p.is_file():
+        return p
+    files = list_model_files(model_dir)
+    key = name.lower()
+    for match in (
+        [f for f in files if f.name.lower() == key],
+        [f for f in files if f.stem.lower() == key],
+        [f for f in files if key in f.name.lower()],
+    ):
+        if len(match) == 1:
+            return match[0]
+        if len(match) > 1:
+            sys.exit(f"--model {name!r} matches several models: " + ", ".join(f.name for f in match))
+    names = ", ".join(f.name for f in files) or "(none)"
+    sys.exit(f"--model {name!r} not found. Models in {model_dir}: {names}")
+
+
+def default_model(mode: str, model_dir: Path) -> Path:
+    """defaults.json in model_dir wins; otherwise the first built-in default that exists."""
+    cfg = model_dir / DEFAULTS_FILE
+    if cfg.is_file():
+        try:
+            name = json.loads(cfg.read_text(encoding="utf-8")).get(mode)
+        except (ValueError, AttributeError) as e:
+            sys.exit(f"cannot read {cfg}: {e}")
+        if name:
+            return resolve_model(name, model_dir)
+    cands = [model_dir / n for n in AI_MODELS[mode]]
+    return next((c for c in cands if c.is_file()), cands[0])
+
+
+def list_models(model_dir: Path):
+    """Print the models in model_dir with their architecture and scale."""
+    files = list_model_files(model_dir)
+    if not files:
+        print(f"No models in {model_dir}")
+        return
+    defaults = {m: default_model(m, model_dir) for m in AI_MODELS}
+    try:
+        from spandrel import ModelLoader
+    except ImportError:
+        ModelLoader = None
+    print(f"Models in {model_dir}:")
+    for f in files:
+        info = ""
+        if ModelLoader is not None:
+            try:
+                d = ModelLoader().load_from_file(str(f))
+                info = f"{d.architecture.name}, x{d.scale}"
+            except Exception as e:  # noqa: BLE001 - show and keep listing
+                info = f"cannot load: {type(e).__name__}"
+        tags = [m for m, path in defaults.items() if path == f]
+        tag = f"  [default: {', '.join(tags)}]" if tags else ""
+        print(f"  {f.name:40s} {info}{tag}")
 
 
 def natural_key(p: Path):
@@ -211,8 +288,8 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Combine images into a borderless, one-image-per-page PDF")
-    ap.add_argument("inputs", nargs="+", help="image files or folders")
-    ap.add_argument("-o", "--output", required=True, help="output PDF")
+    ap.add_argument("inputs", nargs="*", help="image files or folders")
+    ap.add_argument("-o", "--output", help="output PDF")
     ap.add_argument("--dpi", type=float, default=72.0,
                     help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
@@ -226,10 +303,13 @@ def main():
     ap.add_argument("--scale", type=float, metavar="N",
                     help="upscale every image by N (e.g. 2). Overrides --upscale-to. "
                          "screenshot mode rounds N up to an integer. Without --mode implies screenshot")
-    ap.add_argument("--model", help="super-resolution model for illust/photo (.pth/.safetensors). "
-                                    "Defaults to the model for the mode")
+    ap.add_argument("--model", help="super-resolution model for illust/photo: a path, or a file name or "
+                                    "part of one inside --model-dir (e.g. up4x, UltraSharp). "
+                                    "Defaults to models/defaults.json, then the built-in default for the mode")
     ap.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR),
-                    help="folder holding the default models (default: models/ next to this script)")
+                    help="folder holding the models (default: models/ next to this script)")
+    ap.add_argument("--list-models", action="store_true",
+                    help="list the models in --model-dir with architecture, scale and defaults, then exit")
     ap.add_argument("--tile", type=int, default=256,
                     help="tile size (px) for super-resolution. Lower it if out of memory, 0 disables tiling")
     ap.add_argument("--sort", choices=["name", "mtime"], default="name",
@@ -237,6 +317,15 @@ def main():
     ap.add_argument("--no-fit", action="store_true",
                     help="do not ask the viewer to open the PDF fitted to the window")
     args = ap.parse_args()
+    model_dir = Path(args.model_dir).expanduser()
+
+    if args.list_models:
+        list_models(model_dir)
+        return
+    if not args.inputs or not args.output:
+        ap.error("inputs and -o/--output are required")
+    if args.model and args.mode not in AI_MODELS:
+        ap.error("--model needs --mode illust or --mode photo")
 
     files = collect(args.inputs, args.sort)
     if not files:
@@ -257,8 +346,8 @@ def main():
         args.upscale_to = 1920
     sr = None
     if args.mode in AI_MODELS:
-        model = (Path(args.model).expanduser() if args.model
-                 else Path(args.model_dir).expanduser() / AI_MODELS[args.mode])
+        model = (resolve_model(args.model, model_dir) if args.model
+                 else default_model(args.mode, model_dir))
         sr = SR(model, args.tile)
         print(f"note: {args.mode} mode lets the AI invent detail. "
               "Do not use it where the exact content matters.")

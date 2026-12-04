@@ -44,7 +44,7 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 |---|---|---|---|
 | `screenshot` | Screenshots, tables/charts exported from software | Nearest-neighbor, integer factor (pixels duplicated) | Unchanged |
 | `text` | Scanned or photographed documents, tables, charts | Lanczos + mild sharpening | Practically unchanged |
-| `illust` | Illustrations, clip art | AI super-resolution (Real-ESRGAN anime/illustration model) | AI invents detail |
+| `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 
 Do not use `illust` / `photo` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
@@ -55,9 +55,34 @@ Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the
 
 | Option | Default | Description |
 |---|---|---|
-| `--model PATH` | default model for the mode | Model file (`.pth` / `.safetensors`). Only use models from trusted sources: loading a `.pth` can execute code |
-| `--model-dir DIR` | `models/` next to the script | Where the default models are looked up. illust: `RealESRGAN_x4plus_anime_6B.pth`, photo: `RealESRGAN_x4plus.pth` |
+| `--model NAME` | `defaults.json`, then the built-in default for the mode | Model to use: a path, or a file name or part of one inside `--model-dir` (e.g. `up4x`, `UltraSharp`). `.pth` / `.safetensors`. Only use models from trusted sources: loading a `.pth` can execute code |
+| `--model-dir DIR` | `models/` next to the script | Where the default models are looked up; the first file found is used. illust: `up2x-latest-conservative.pth`, then `RealESRGAN_x4plus_anime_6B.pth`. photo: `RealESRGAN_x4plus.pth` |
+| `--list-models` | | List the models in `--model-dir` with architecture, scale and which mode uses each by default, then exit |
 | `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
+
+### Using several models
+
+Put as many models as you like into `models/` and pick one per run:
+
+```
+python3 upscale2pdf.py --list-models
+python3 upscale2pdf.py -o out.pdf ./imgs/ --mode illust --model up4x
+python3 upscale2pdf.py -o out.pdf ./imgs/ --mode photo --model UltraSharp
+```
+
+```
+Models in models:
+  4x-UltraSharp.pth                        ESRGAN, x4
+  RealESRGAN_x4plus.pth                    ESRGAN, x4  [default: photo]
+  up2x-latest-conservative.pth             RealCUGAN, x2  [default: illust]
+  up4x-latest-conservative.pth             RealCUGAN, x4
+```
+
+To change the default model per mode, create `models/defaults.json` (names are matched like `--model`):
+
+```
+{"illust": "up4x-latest-conservative", "photo": "4x-UltraSharp"}
+```
 
 ### Setup by platform
 
@@ -113,6 +138,14 @@ curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealE
 curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
 ```
 
+#### Real-CUGAN for `illust` (all platforms)
+
+`illust` prefers [Real-CUGAN](https://github.com/bilibili/ailab/tree/main/Real-CUGAN) (sharper line art, native 2x model).
+Its weights are not on GitHub releases: download them from the links in the official README and put
+`up2x-latest-conservative.pth` into `models/`. Use the official links only (a `.pth` can execute code
+when loaded). If the file is missing, `illust` uses `RealESRGAN_x4plus_anime_6B.pth` instead.
+Other Real-CUGAN weights (e.g. `up4x-latest-conservative.pth`, `up2x-latest-no-denoise.pth`) work with `--model`.
+
 ## Examples
 
 ```
@@ -131,4 +164,4 @@ python3 upscale2pdf.py -o photos.pdf ./imgs/ --mode photo --scale 2
 
 ## License
 
-MIT ([LICENSE](LICENSE)). The Real-ESRGAN models are not included and are covered by their own licenses.
+MIT ([LICENSE](LICENSE)). The Real-ESRGAN and Real-CUGAN models are not included and are covered by their own licenses.
