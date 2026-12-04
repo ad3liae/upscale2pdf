@@ -71,3 +71,7 @@ python3 upscale2pdf.py -o slides.pdf ./imgs/ --mode screenshot --width 1000
 # イラスト素材をAIで拡大
 python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode illust
 ```
+
+## ライセンス
+
+MIT（[LICENSE](LICENSE)）。AI超解像のモデル（Real-ESRGAN）は同梱しておらず、それぞれの配布元のライセンスに従う。
