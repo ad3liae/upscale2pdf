@@ -1,4 +1,6 @@
 img2pdf
 Pillow
+# --mode edge
+numpy
 # Optional: AI super-resolution (--mode illust/photo)
 # spandrel
