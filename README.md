@@ -1,56 +1,64 @@
 # upscale2pdf
 
-画像（PNG/JPEG/GIF/BMP/TIFF/WebP）を1枚1ページ・余白なしのPDFにまとめるツール。小さい画像は拡大して、高解像度の画面や投影でもくっきり見せられる（img2pdf ベース）。
+Combine images (PNG/JPEG/GIF/BMP/TIFF/WebP) into a borderless, one-image-per-page PDF. Small images can be upscaled so they stay crisp on high-res screens and projectors. Built on [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf).
 
 ```
-python3 upscale2pdf.py -o out.pdf [入力...] [オプション]
+python3 upscale2pdf.py -o out.pdf [inputs...] [options]
 ```
 
-## 基本
+## Install
 
-| オプション | 既定 | 説明 |
+```
+pip install -r requirements.txt
+```
+
+## Basics
+
+| Option | Default | Description |
 |---|---|---|
-| 入力（位置引数） | 必須 | 画像ファイルかフォルダ。複数指定でき、指定した順に並ぶ。フォルダの中は下の `--sort` の順。隠しファイルは除外 |
-| `-o`, `--output` | 必須 | 出力するPDFのパス |
-| `--sort name\|mtime` | `name` | フォルダ内の並び順。`name` は自然順（img2 < img10）、`mtime` は更新日時順（撮った順） |
-| `--no-fit` | なし | PDFに「ウィンドウに合わせて開く」指定を入れない。既定では入れる（Acrobatは従う。Macのプレビューは無視することがある） |
+| inputs (positional) | required | Image files or folders. Several can be given; they appear in the order given. Images inside a folder follow `--sort`. Hidden files are skipped |
+| `-o`, `--output` | required | Output PDF path |
+| `--sort name\|mtime` | `name` | Order inside a folder. `name` is natural order (img2 < img10), `mtime` is modification time (capture order) |
+| `--no-fit` | off | Do not ask the viewer to open the PDF fitted to the window. By default the request is added (Acrobat honors it; macOS Preview may ignore it) |
 
-## ページの大きさ
+## Page size
 
-ページの大きさを決めるだけで、埋め込む画像の画素数は変わらない。
+These only decide the page size. The pixels of the embedded image do not change.
 
-| オプション | 既定 | 説明 |
+| Option | Default | Description |
 |---|---|---|
-| `--dpi N` | `72` | 1インチあたりの画素数でページの大きさを換算する。72なら1px＝1pt。値を大きくするとページが小さくなる（100%表示で小さく見える） |
-| `--width N` | なし | 全ページの横幅をN（pt）にそろえる。縦は画像の比率どおり。指定すると `--dpi` は無視される。大きい画像と小さい画像を混ぜても、縦スクロールで同じ幅に見える |
+| `--dpi N` | `72` | Pixels per inch used to size pages. 72 means 1px = 1pt. A higher value makes pages smaller (smaller at 100% zoom) |
+| `--width N` | off | Make every page N pt wide; height follows the image's aspect ratio. Overrides `--dpi`. Large and small images then show at the same width when scrolling |
 
-## 拡大（小さい画像をくっきり見せる）
+## Upscaling
 
-幅が `--upscale-to` 未満の画像だけ拡大して埋め込む。元のファイルは変えない。ページの大きさは拡大前の画素数で決まる（`--width` との併用可）。
+Only images narrower than `--upscale-to` are upscaled. Source files are never modified. Page size is still based on the original pixel size (works together with `--width`).
 
-| オプション | 既定 | 説明 |
+| Option | Default | Description |
 |---|---|---|
-| `--mode M` | なし（拡大しない） | 拡大の方法。下の表を参照 |
-| `--upscale-to PX` | `--mode` 指定時は `1920` | この幅（px）未満の画像を、この幅まで拡大する。`--mode` なしで指定すると `screenshot` になる。プロジェクター（1920×1080）なら1920、4Kなら3840 |
+| `--mode M` | off (no upscaling) | Upscaling method, see below |
+| `--upscale-to PX` | `1920` with `--mode` | Upscale images narrower than PX to PX wide. Without `--mode` it implies `screenshot`. 1920 for a 1080p projector, 3840 for 4K |
 
-| `--mode` | 向いているもの | 方法 | 画像の中身 |
+| `--mode` | Good for | Method | Content |
 |---|---|---|---|
-| `screenshot` | Burpなどのスクショ、Excel等から作った表・グラフ | ニアレストネイバーで整数倍（画素を複製） | 変わらない。証跡に使える |
-| `text` | スキャン・撮影した文書、表、グラフ | Lanczos補間＋軽いシャープ | ほぼ変わらない |
-| `illust` | いらすとや等のイラスト | AI超解像（Real-ESRGAN アニメ/イラスト用） | 細部が描き足される。証跡には使わない |
-| `photo` | 写真 | AI超解像（Real-ESRGAN 汎用） | 細部が描き足される。証跡には使わない |
+| `screenshot` | Screenshots, tables/charts exported from software | Nearest-neighbor, integer factor (pixels duplicated) | Unchanged |
+| `text` | Scanned or photographed documents, tables, charts | Lanczos + mild sharpening | Practically unchanged |
+| `illust` | Illustrations, clip art | AI super-resolution (Real-ESRGAN anime/illustration model) | AI invents detail |
+| `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 
-## AI超解像（`illust` / `photo`）
+Do not use `illust` / `photo` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
 
-spandrel（PyTorch）で動く。M1/M2ではGPU（MPS）を使う。spandrelかモデルが無いときは、警告を出してLanczos＋シャープで代用する。
+## AI super-resolution (`illust` / `photo`)
 
-| オプション | 既定 | 説明 |
+Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or the model is missing, it warns and falls back to Lanczos + sharpening.
+
+| Option | Default | Description |
 |---|---|---|
-| `--model PATH` | modeごとの既定モデル | 使うモデルファイル（`.pth` / `.safetensors`）。配布元が確かなものだけを使う（`.pth` は読み込み時にコードが実行されうる形式） |
-| `--model-dir DIR` | スクリプトと同じ場所の `models/` | 既定モデルを探すフォルダ。illust は `RealESRGAN_x4plus_anime_6B.pth`、photo は `RealESRGAN_x4plus.pth` |
-| `--tile N` | `256` | 画像をN px四方に分けて処理する。メモリ不足なら128などに小さく、0で分割しない |
+| `--model PATH` | default model for the mode | Model file (`.pth` / `.safetensors`). Only use models from trusted sources: loading a `.pth` can execute code |
+| `--model-dir DIR` | `models/` next to the script | Where the default models are looked up. illust: `RealESRGAN_x4plus_anime_6B.pth`, photo: `RealESRGAN_x4plus.pth` |
+| `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
 
-準備:
+Setup:
 
 ```
 pip install spandrel
@@ -59,15 +67,19 @@ curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealE
 curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
 ```
 
-## 例
+## Examples
 
 ```
-# フォルダを撮った順に、余白なしでPDF化
+# Folder in capture order, borderless
 python3 upscale2pdf.py -o out.pdf ./imgs/ --sort mtime
 
-# 投影用: 小さいスクショをくっきり、全ページ同じ幅
+# For projection: crisp small screenshots, same width on every page
 python3 upscale2pdf.py -o slides.pdf ./imgs/ --mode screenshot --width 1000
 
-# イラスト素材をAIで拡大
+# Upscale illustrations with AI
 python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode illust
 ```
+
+## License
+
+MIT ([LICENSE](LICENSE)). The Real-ESRGAN models are not included and are covered by their own licenses.

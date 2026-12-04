@@ -2,7 +2,7 @@
 models/
 __pycache__/
 *.pdf
-# 証跡画像を誤ってコミットしないように
+# never commit source images by accident
 *.png
 *.jpg
 *.jpeg
