@@ -1,33 +1,34 @@
 #!/usr/bin/env python3
-"""upscale2pdf: 画像を1枚1ページ・余白なしのPDFにまとめる。小さい画像は拡大して、高解像度の画面や投影でもくっきり見せる。
+"""upscale2pdf: combine images into a borderless, one-image-per-page PDF.
+Small images can be upscaled so they stay crisp on high-res screens and projectors.
 
-- 余白なし。各ページは画像と同じ縦横比・同じ大きさ。
-- JPEGは再圧縮せずそのまま埋め込む(画質劣化なし)。PNGも可逆。
-- 既定では 1ピクセル = 1pt (72dpi) でページを作る。--dpi で変更可。
-- 既定でPDFに「ページ全体をウィンドウに合わせて開く」指定を入れる (--no-fit で無効)。
-- 透過PNGは img2pdf が扱えない場合のみ、白背景で合成してから埋め込む。
+- No margins. Each page has the same aspect ratio and size as its image.
+- JPEGs are embedded as-is (no re-encoding, no quality loss). PNGs are lossless.
+- By default 1 pixel = 1 pt (72 dpi). Change with --dpi.
+- By default the PDF asks the viewer to open with the whole page fitted (--no-fit to disable).
+- Transparent images are flattened onto white only if img2pdf cannot embed them directly.
 
-使い方:
+Usage:
   python3 upscale2pdf.py -o out.pdf a.png b.jpg c.png
-  python3 upscale2pdf.py -o out.pdf ./imgs/          # フォルダ内の画像を名前順
+  python3 upscale2pdf.py -o out.pdf ./imgs/                      # images in a folder, natural name order
   python3 upscale2pdf.py -o out.pdf ./imgs/ --sort mtime
-  python3 upscale2pdf.py -o out.pdf ./imgs/ --width 1000   # 横幅をそろえる
-  python3 upscale2pdf.py -o out.pdf ./imgs/ --mode screenshot  # 小さい画像を1920px以上に拡大
+  python3 upscale2pdf.py -o out.pdf ./imgs/ --width 1000         # same page width for every page
+  python3 upscale2pdf.py -o out.pdf ./imgs/ --mode screenshot    # upscale small images to >= 1920px
 
-拡大モード (--mode):  幅が --upscale-to (既定1920px) 未満の画像だけ拡大する。
-  screenshot  ニアレストネイバー整数倍。中身不変。Burpなどのスクショ
-  text        Lanczos＋シャープ。スキャンや撮影した文書・表・グラフ
-  illust      AI超解像 (アニメ/イラスト用)。いらすとやなど
-  photo       AI超解像 (汎用)。写真
-  ※ illust/photo は細部をAIが描き足すので、証跡の原本には使わない。
-  ※ illust/photo は spandrel(+PyTorch) とモデルファイルが必要。無ければ Lanczos で代用。
-       pip install spandrel        (M1/M2 は GPU(MPS) で動く)
-     models/ に置く既定モデル (Real-ESRGAN 公式リリース https://github.com/xinntao/Real-ESRGAN/releases):
-       RealESRGAN_x4plus_anime_6B.pth  (illust)
-       RealESRGAN_x4plus.pth           (photo)
-     別のモデルは --model で指定 (.pth / .safetensors。配布元が確かなものだけを使うこと)
+Upscale modes (--mode): only images narrower than --upscale-to (default 1920px) are upscaled.
+  screenshot  Nearest-neighbor, integer factor. Pixels are only duplicated. For screenshots.
+  text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
+  illust      AI super-resolution (anime/illustration model). For illustrations.
+  photo       AI super-resolution (general model). For photos.
+  * illust/photo let the AI invent detail. Do not use them where the exact content matters.
+  * illust/photo need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
+      pip install spandrel        (uses the GPU via MPS on Apple Silicon, CUDA on NVIDIA)
+    Default models in models/ (from https://github.com/xinntao/Real-ESRGAN/releases):
+      RealESRGAN_x4plus_anime_6B.pth  (illust)
+      RealESRGAN_x4plus.pth           (photo)
+    Use --model for another model (.pth / .safetensors). Only use models from trusted sources.
 
-依存: pip install img2pdf   (Pillow も一緒に入る)
+Requires: pip install img2pdf   (installs Pillow too)
 """
 import argparse
 import io
@@ -40,24 +41,24 @@ try:
     import img2pdf
     from PIL import Image, ImageFilter, ImageOps
 except ImportError:
-    sys.exit("img2pdf が必要です:  pip3 install img2pdf")
+    sys.exit("img2pdf is required:  pip install img2pdf")
 
-logging.getLogger("img2pdf").setLevel(logging.ERROR)  # 透過PNGの情報メッセージを抑制
+logging.getLogger("img2pdf").setLevel(logging.ERROR)  # silence the alpha-channel info messages
 
 EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 
 MODES = {
-    "screenshot": "ニアレストネイバーで整数倍。画素を複製するだけで中身は不変 (証跡向け)",
-    "text": "Lanczos補間＋軽いシャープ。スキャン/撮影した文書・表・グラフ向け",
-    "illust": "AI超解像 (アニメ/イラスト用モデル)。細部は描き足される",
-    "photo": "AI超解像 (汎用モデル)。細部は描き足される",
+    "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
+    "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
+    "illust": "AI super-resolution (anime/illustration model); invents detail",
+    "photo": "AI super-resolution (general model); invents detail",
 }
 AI_MODELS = {"illust": "RealESRGAN_x4plus_anime_6B.pth", "photo": "RealESRGAN_x4plus.pth"}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 
 def natural_key(p: Path):
-    # "img2.png" < "img10.png" になるように数字を数値として比較
+    # Compare digit runs as numbers so that "img2.png" < "img10.png"
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
 
 
@@ -76,12 +77,12 @@ def collect(inputs, sort):
         elif p.is_file():
             files.append(p)
         else:
-            sys.exit(f"見つかりません: {s}")
+            sys.exit(f"Not found: {s}")
     return files
 
 
 def flatten(data: bytes) -> bytes:
-    """img2pdf がそのまま扱えない画像を、白背景のRGB PNGに変換する。"""
+    """Convert an image img2pdf cannot embed directly into an RGB PNG on a white background."""
     im = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
     if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
         im = im.convert("RGBA")
@@ -96,11 +97,11 @@ def flatten(data: bytes) -> bytes:
 
 
 class SR:
-    """spandrel で読み込む超解像モデル。最初に使うときに一度だけ読み込む。"""
+    """Super-resolution model loaded with spandrel, lazily on first use."""
 
     def __init__(self, model_path: Path, tile: int):
         self.model_path, self.tile = model_path, tile
-        self.model = None  # None=未読み込み / False=使えない
+        self.model = None  # None = not loaded yet / False = unavailable
 
     def _load(self):
         if self.model is not None:
@@ -111,10 +112,11 @@ class SR:
             import torch
             from spandrel import ModelLoader
         except ImportError:
-            print("  ! spandrel が無いので Lanczos で代用します (pip install spandrel)", file=sys.stderr)
+            print("  ! spandrel not installed, falling back to Lanczos (pip install spandrel)",
+                  file=sys.stderr)
             return False
         if not self.model_path.is_file():
-            print(f"  ! モデルが無いので Lanczos で代用します: {self.model_path}", file=sys.stderr)
+            print(f"  ! model not found, falling back to Lanczos: {self.model_path}", file=sys.stderr)
             return False
         if torch.backends.mps.is_available():
             dev = torch.device("mps")
@@ -125,11 +127,11 @@ class SR:
         m = ModelLoader(device=dev).load_from_file(str(self.model_path))
         m.eval()
         self.torch, self.dev, self.model = torch, dev, m
-        print(f"モデル: {self.model_path.name} (x{m.scale}, {dev.type})")
+        print(f"model: {self.model_path.name} (x{m.scale}, {dev.type})")
         return m
 
     def run(self, im):
-        """PIL画像をモデルの倍率で拡大して返す。使えなければ None。"""
+        """Upscale a PIL image by the model's scale. Returns None if unavailable."""
         m = self._load()
         if not m:
             return None
@@ -142,12 +144,12 @@ class SR:
             y = self._tiled(m, x)
         arr = (y[0].clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
         out = Image.fromarray(arr)
-        if alpha is not None:  # 透過チャンネルは Lanczos で拡大して戻す
+        if alpha is not None:  # upscale the alpha channel with Lanczos and put it back
             out.putalpha(alpha.resize(out.size, Image.LANCZOS))
         return out
 
     def _tiled(self, m, x, pad=16):
-        """メモリ節約のため、のりしろ付きのタイルに分けて処理してつなぐ。"""
+        """Process in overlapping tiles to limit memory use, then stitch."""
         _, c, h, w = x.shape
         sc, t = m.scale, self.tile
         if t <= 0 or (h <= t and w <= t):
@@ -176,7 +178,7 @@ def sharpen(im, percent):
 
 
 def upscale(path: Path, target: int, mode: str, sr):
-    """幅がtarget未満なら、modeの方法で拡大したPNGと倍率を返す。不要ならNone。"""
+    """If narrower than target, return (PNG bytes upscaled with mode, factor). Otherwise None."""
     im = ImageOps.exif_transpose(Image.open(path))
     if im.width >= target:
         return None
@@ -184,15 +186,15 @@ def upscale(path: Path, target: int, mode: str, sr):
         im = im.convert("RGBA" if "transparency" in im.info else "RGB")
 
     if mode == "screenshot":
-        k = -(-target // im.width)  # 整数倍 (切り上げ)
+        k = -(-target // im.width)  # integer factor, rounded up
         out = im.resize((im.width * k, im.height * k), Image.NEAREST)
     else:
         k = target / im.width
         size = (target, round(im.height * k))
         big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
         if big is not None:
-            out = big.resize(size, Image.LANCZOS)  # モデル倍率との差は Lanczos で合わせる
-        else:  # text、またはAIが使えないとき
+            out = big.resize(size, Image.LANCZOS)  # match the target from the model's fixed scale
+        else:  # text mode, or AI unavailable
             out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
     buf = io.BytesIO()
     out.save(buf, format="PNG")
@@ -200,33 +202,34 @@ def upscale(path: Path, target: int, mode: str, sr):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="画像を1枚1ページ・余白なしでPDF化")
-    ap.add_argument("inputs", nargs="+", help="画像ファイルまたはフォルダ")
-    ap.add_argument("-o", "--output", required=True, help="出力PDF")
+    ap = argparse.ArgumentParser(description="Combine images into a borderless, one-image-per-page PDF")
+    ap.add_argument("inputs", nargs="+", help="image files or folders")
+    ap.add_argument("-o", "--output", required=True, help="output PDF")
     ap.add_argument("--dpi", type=float, default=72.0,
-                    help="ページサイズ換算のDPI (既定72 = 1px→1pt)。Retinaのスクショなら144で実寸相当")
+                    help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
-                    help="全ページの横幅をこの値(pt)にそろえる。縦は画像の比率どおり。指定時は --dpi を無視")
+                    help="make every page this wide (pt), height follows the image's aspect ratio. Overrides --dpi")
     ap.add_argument("--mode", choices=list(MODES),
-                    help="小さい画像を拡大して埋め込む方法: " +
-                         " / ".join(f"{k}={v}" for k, v in MODES.items()))
+                    help="how to upscale small images: " +
+                         " / ".join(f"{k} = {v}" for k, v in MODES.items()))
     ap.add_argument("--upscale-to", type=int, metavar="PX",
-                    help="幅がPX未満の画像だけ拡大する (--mode 指定時の既定1920。"
-                         "--mode なしで指定すると screenshot 扱い)")
-    ap.add_argument("--model", help="illust/photo で使う超解像モデル (.pth/.safetensors)。既定は mode ごとのモデル")
+                    help="upscale only images narrower than PX (default 1920 with --mode; "
+                         "without --mode implies screenshot)")
+    ap.add_argument("--model", help="super-resolution model for illust/photo (.pth/.safetensors). "
+                                    "Defaults to the model for the mode")
     ap.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR),
-                    help="既定モデルを置くフォルダ (既定: スクリプトと同じ場所の models/)")
+                    help="folder holding the default models (default: models/ next to this script)")
     ap.add_argument("--tile", type=int, default=256,
-                    help="超解像のタイルサイズ(px)。メモリ不足なら小さく、0で分割なし")
+                    help="tile size (px) for super-resolution. Lower it if out of memory, 0 disables tiling")
     ap.add_argument("--sort", choices=["name", "mtime"], default="name",
-                    help="フォルダ指定時の並び順 (既定: 名前の自然順)")
+                    help="order of images inside a folder (default: natural name order)")
     ap.add_argument("--no-fit", action="store_true",
-                    help="「ウィンドウに合わせて開く」指定をPDFに入れない")
+                    help="do not ask the viewer to open the PDF fitted to the window")
     args = ap.parse_args()
 
     files = collect(args.inputs, args.sort)
     if not files:
-        sys.exit("画像がありません")
+        sys.exit("No images found")
 
     if args.upscale_to and not args.mode:
         args.mode = "screenshot"
@@ -237,14 +240,15 @@ def main():
         model = (Path(args.model).expanduser() if args.model
                  else Path(args.model_dir).expanduser() / AI_MODELS[args.mode])
         sr = SR(model, args.tile)
-        print(f"注意: {args.mode} モードはAIで細部を描き足します。証跡の原本には使わないでください。")
+        print(f"note: {args.mode} mode lets the AI invent detail. "
+              "Do not use it where the exact content matters.")
 
     if args.width:
         layout = img2pdf.get_layout_fun(pagesize=(args.width, None))
     else:
         layout = img2pdf.get_fixed_dpi_layout_fun((args.dpi, args.dpi))
     pages = []
-    factors = []  # 各ページの拡大倍率 (ページの大きさは拡大前の画素数で決める)
+    factors = []  # upscale factor per page (page size is based on the original pixel size)
     for f in files:
         data = f.read_bytes()
         factor = 1
@@ -254,7 +258,7 @@ def main():
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
         try:
-            # 1枚ずつ試して、無理なものだけ変換する
+            # Try each image on its own and convert only the ones img2pdf rejects
             img2pdf.convert(data, layout_fun=layout, rotation=img2pdf.Rotation.ifvalid)
             pages.append(data)
         except Exception:
@@ -262,7 +266,7 @@ def main():
         factors.append(factor)
 
     if not args.width and any(x > 1 for x in factors):
-        # img2pdf は layout_fun を画像の順に1回ずつ呼ぶので、その順で倍率を割り戻す
+        # img2pdf calls layout_fun once per image, in order, so undo each page's factor in that order
         it = iter(factors)
         base = layout
 
@@ -273,7 +277,7 @@ def main():
     viewer = {} if args.no_fit else {"viewer_magnification": img2pdf.Magnification.fit}
     pdf = img2pdf.convert(pages, layout_fun=layout, rotation=img2pdf.Rotation.ifvalid, **viewer)
     Path(args.output).expanduser().write_bytes(pdf)
-    print(f"{len(pages)} ページ -> {args.output}")
+    print(f"{len(pages)} pages -> {args.output}")
     for f in files:
         print(f"  {f}")
 
