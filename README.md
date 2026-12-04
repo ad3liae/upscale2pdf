@@ -45,6 +45,7 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 | `screenshot` | Screenshots, tables/charts exported from software | Nearest-neighbor, integer factor (pixels duplicated) | Unchanged |
 | `text` | Scanned or photographed documents, tables, charts | Lanczos + mild sharpening | Practically unchanged |
 | `edge` | Illustrations, line art, diagrams, logos | Edge-adaptive interpolation (FSR1-like EASU + RCAS), no AI | Only interpolated, nothing invented |
+| `fsr` | Same as `edge`, Windows only | The official AMD FSR 1 (EASU + RCAS) via `FidelityFX_CLI.exe` on the GPU | Only interpolated, nothing invented |
 | `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 
@@ -74,6 +75,40 @@ python3 upscale2pdf.py -o out.pdf ./imgs/ --mode edge --scale 2    # every image
 ```
 
 Speed: roughly 4 seconds for a 360x200 image to 1920px on a laptop CPU.
+
+## Official AMD FSR 1 on Windows (`fsr`)
+
+`--mode fsr` runs AMD's own command-line tool,
+[FidelityFX CLI](https://github.com/GPUOpen-Effects/FidelityFX-CLI) (MIT), with `subprocess`. It applies
+the official FSR 1 shaders on the GPU through Direct3D 11, so it is the reference version of what
+`edge` approximates in numpy. For each image that needs upscaling it runs:
+
+```
+FidelityFX_CLI.exe -Mode EASU -Scale <W> <H> in.png up.png
+FidelityFX_CLI.exe -Mode RCAS -Sharpness <stops> up.png out.png
+```
+
+Setup (Windows only):
+
+1. Download the latest release (v1.0.3 at the time of writing) from
+   https://github.com/GPUOpen-Effects/FidelityFX-CLI/releases and unzip it.
+2. Put `FidelityFX_CLI.exe` next to `upscale2pdf.py` (or in `tools/` next to it, or anywhere on `PATH`),
+   or pass its location with `--fsr-cli`.
+
+```
+python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr
+python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --scale 2 --fsr-sharpness 0.5
+python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --fsr-cli C:\tools\FidelityFX_CLI.exe
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--fsr-cli PATH` | `PATH`, then next to the script | Location of `FidelityFX_CLI.exe` |
+| `--fsr-sharpness STOPS` | `0.2` | RCAS sharpness in stops: `0` is the sharpest, each `+1` halves the sharpening. Negative skips RCAS |
+
+- Alpha channels are upscaled separately with Lanczos (the CLI gets RGB only).
+- If the exe is not found, the OS is not Windows, or a run fails (e.g. no Direct3D 11 device),
+  it prints a note and uses `edge` instead, so the PDF is still produced.
 
 ## AI super-resolution (`illust` / `photo`)
 
