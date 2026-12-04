@@ -58,7 +58,52 @@ Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the
 | `--model-dir DIR` | `models/` next to the script | Where the default models are looked up. illust: `RealESRGAN_x4plus_anime_6B.pth`, photo: `RealESRGAN_x4plus.pth` |
 | `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
 
-Setup:
+### Setup by platform
+
+Install PyTorch for your platform first, then spandrel, then download the models into `models/`.
+After setup, the first AI run prints the device in use, e.g. `model: RealESRGAN_x4plus.pth (x4, cuda)`.
+If it says `cpu` on a machine with a GPU, the CPU-only PyTorch was installed.
+
+#### macOS (Apple Silicon)
+
+The default PyTorch build supports the GPU through MPS.
+
+```
+pip install spandrel
+mkdir -p models && cd models
+curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
+curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+```
+
+Intel Macs run on the CPU.
+
+#### Windows (PowerShell, NVIDIA GPU)
+
+On Windows, `pip install torch` installs a CPU-only build. Install the CUDA build first.
+Pick the CUDA version for your driver with the selector at https://pytorch.org/get-started/locally/
+(`cu128` below is an example).
+
+```
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install spandrel
+mkdir models; cd models
+curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
+curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+```
+
+Use `curl.exe`, not `curl` (an alias for `Invoke-WebRequest` in Windows PowerShell).
+If `pip install -r requirements.txt` fails with a `cp932` (or other locale) decode error on a non-ASCII file,
+run `setx PYTHONUTF8 1` once and open a new terminal.
+
+#### Windows without an NVIDIA GPU
+
+`pip install spandrel` and run on the CPU (tens of seconds to minutes per image). AMD/Intel GPUs
+(DirectML) are not supported yet.
+
+#### Linux / WSL2 (NVIDIA GPU)
+
+On Linux the default PyTorch wheel already includes CUDA. On WSL2, install only the NVIDIA driver on
+the Windows side; do not install a Linux NVIDIA driver inside WSL. Check with `nvidia-smi` in WSL.
 
 ```
 pip install spandrel
