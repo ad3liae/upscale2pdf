@@ -32,12 +32,13 @@ These only decide the page size. The pixels of the embedded image do not change.
 
 ## Upscaling
 
-Only images narrower than `--upscale-to` are upscaled. Source files are never modified. Page size is still based on the original pixel size (works together with `--width`).
+By default only images narrower than `--upscale-to` are upscaled; with `--scale N` every image is upscaled by N. Source files are never modified. Page size is still based on the original pixel size (works together with `--width`).
 
 | Option | Default | Description |
 |---|---|---|
 | `--mode M` | off (no upscaling) | Upscaling method, see below |
 | `--upscale-to PX` | `1920` with `--mode` | Upscale images narrower than PX to PX wide. Without `--mode` it implies `screenshot`. 1920 for a 1080p projector, 3840 for 4K |
+| `--scale N` | off | Upscale every image by N (e.g. `2`), regardless of its width. Overrides `--upscale-to`. `screenshot` rounds N up to an integer. Without `--mode` it implies `screenshot` |
 
 | `--mode` | Good for | Method | Content |
 |---|---|---|---|
@@ -123,6 +124,9 @@ python3 upscale2pdf.py -o slides.pdf ./imgs/ --mode screenshot --width 1000
 
 # Upscale illustrations with AI
 python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode illust
+
+# Upscale every photo x2 with AI
+python3 upscale2pdf.py -o photos.pdf ./imgs/ --mode photo --scale 2
 ```
 
 ## License
