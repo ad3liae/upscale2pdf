@@ -1,0 +1,4 @@
+img2pdf
+Pillow
+# AI超解像 (--mode illust/photo) を使うときだけ
+# spandrel

@@ -1,0 +1,14 @@
+.venv/
+models/
+__pycache__/
+*.pdf
+# 証跡画像を誤ってコミットしないように
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+.DS_Store
