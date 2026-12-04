@@ -22,6 +22,8 @@ upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
   edge        Edge-adaptive interpolation (FSR1-like EASU + RCAS, no AI, numpy). Smooth, sharp
               edges for illustrations, line art, diagrams. Nothing is invented.
+  fsr         The official AMD FSR 1 (EASU + RCAS) through FidelityFX_CLI.exe (Windows, GPU via
+              Direct3D 11). Falls back to edge when the exe is not available.
   illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
   * illust/photo let the AI invent detail. Do not use them where the exact content matters.
@@ -61,6 +63,7 @@ MODES = {
     "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
     "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
     "edge": "edge-adaptive interpolation (FSR1-like, no AI); smooth lines, nothing invented",
+    "fsr": "official AMD FSR 1 (EASU + RCAS) via FidelityFX_CLI.exe; Windows only, falls back to edge",
     "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
 }
@@ -260,7 +263,7 @@ def sharpen(im, percent):
     return im.filter(f)
 
 
-def upscale(path: Path, mode: str, sr, target=None, scale=None):
+def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
     """Upscale by a fixed factor (scale) or up to a width (target).
 
     Returns (PNG bytes, factor), or None when nothing needs to be done.
@@ -279,13 +282,21 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None):
         k = scale if scale is not None else target / im.width
         size = (round(im.width * k), round(im.height * k))
         big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
-        if mode == "edge":
-            from edge_upscale import edge_upscale  # needs numpy
-            out = edge_upscale(im, size)
-        elif big is not None:
-            out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
-        else:  # text mode, or AI unavailable
-            out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
+        out = None
+        if mode == "fsr" and fsr is not None:
+            from fsr_cli import fsr_upscale
+            try:
+                out = fsr_upscale(im, size, *fsr)
+            except (RuntimeError, OSError) as e:
+                print(f"  ! {e}; using edge for {path.name}", file=sys.stderr)
+        if out is None:
+            if mode in ("edge", "fsr"):
+                from edge_upscale import edge_upscale  # needs numpy
+                out = edge_upscale(im, size)
+            elif big is not None:
+                out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
+            else:  # text mode, or AI unavailable
+                out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
         k = out.width / im.width
     buf = io.BytesIO()
     out.save(buf, format="PNG")
@@ -316,6 +327,11 @@ def main():
                     help="folder holding the models (default: models/ next to this script)")
     ap.add_argument("--list-models", action="store_true",
                     help="list the models in --model-dir with architecture, scale and defaults, then exit")
+    ap.add_argument("--fsr-cli", metavar="PATH",
+                    help="path to FidelityFX_CLI.exe for --mode fsr (default: PATH, then next to this script)")
+    ap.add_argument("--fsr-sharpness", type=float, default=0.2, metavar="STOPS",
+                    help="RCAS sharpness for --mode fsr in stops: 0 = sharpest, +1 halves it "
+                         "(default 0.2). Negative skips RCAS")
     ap.add_argument("--tile", type=int, default=256,
                     help="tile size (px) for super-resolution. Lower it if out of memory, 0 disables tiling")
     ap.add_argument("--sort", choices=["name", "mtime"], default="name",
@@ -351,6 +367,18 @@ def main():
     if args.mode and not args.upscale_to and args.scale is None:
         args.upscale_to = 1920
     sr = None
+    fsr = None
+    if args.mode == "fsr":
+        from fsr_cli import find_cli, is_windows
+        cli = find_cli(args.fsr_cli, Path(__file__).resolve().parent)
+        if cli is None:
+            print("note: FidelityFX_CLI.exe not found (see --fsr-cli), using --mode edge instead",
+                  file=sys.stderr)
+        elif not is_windows() and not args.fsr_cli:
+            print("note: --mode fsr needs Windows, using --mode edge instead", file=sys.stderr)
+        else:
+            fsr = (cli, args.fsr_sharpness)
+            print(f"FidelityFX CLI: {cli}")
     if args.mode in AI_MODELS:
         model = (resolve_model(args.model, model_dir) if args.model
                  else default_model(args.mode, model_dir))
@@ -368,7 +396,7 @@ def main():
         data = f.read_bytes()
         factor = 1
         if args.mode:
-            r = upscale(f, args.mode, sr, target=args.upscale_to, scale=args.scale)
+            r = upscale(f, args.mode, sr, target=args.upscale_to, scale=args.scale, fsr=fsr)
             if r:
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
