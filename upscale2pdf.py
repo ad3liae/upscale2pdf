@@ -26,13 +26,17 @@ upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
               Direct3D 11). Falls back to edge when the exe is not available.
   illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
-  * illust/photo let the AI invent detail. Do not use them where the exact content matters.
-  * illust/photo need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
+  textai      AI super-resolution with a small 2x model trained for text, screenshots and UI:
+              smooths jaggies and keeps glyphs crisp. Train it yourself with training/.
+  * AI modes (illust/photo/textai) let the AI invent detail. Do not use them where the exact
+    content matters.
+  * AI modes need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
       pip install spandrel        (uses the GPU via MPS on Apple Silicon, CUDA on NVIDIA)
     Default models in models/ (the first one found is used):
       illust: up2x-latest-conservative.pth   (Real-CUGAN, https://github.com/bilibili/ailab)
               RealESRGAN_x4plus_anime_6B.pth (Real-ESRGAN, https://github.com/xinntao/Real-ESRGAN/releases)
       photo:  RealESRGAN_x4plus.pth          (Real-ESRGAN)
+      textai: 2x-text-compact.safetensors    (made by training/train.py)
     Several models can live in models/. Pick one with --model (path, file name, or part of the name,
     e.g. --model up4x), list them with --list-models, and set per-mode defaults in models/defaults.json:
       {"illust": "up4x-latest-conservative", "photo": "4x-UltraSharp"}
@@ -66,12 +70,15 @@ MODES = {
     "fsr": "official AMD FSR 1 (EASU + RCAS) via FidelityFX_CLI.exe; Windows only, falls back to edge",
     "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
+    "textai": "AI super-resolution, 2x model for text/screenshots/UI (training/); invents detail",
 }
 # Default models per mode, in order of preference; the first one found in --model-dir is used.
 AI_MODELS = {
     "illust": ["up2x-latest-conservative.pth", "RealESRGAN_x4plus_anime_6B.pth"],
     "photo": ["RealESRGAN_x4plus.pth"],
+    "textai": ["2x-text-compact.safetensors"],
 }
+MAX_SR_PASSES = 3  # a 2x model is run again on its own output while the image is still too small
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 MODEL_EXTS = (".pth", ".safetensors")
 DEFAULTS_FILE = "defaults.json"  # optional, in --model-dir: {"illust": "<model>", "photo": "<model>"}
@@ -282,6 +289,10 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
         k = scale if scale is not None else target / im.width
         size = (round(im.width * k), round(im.height * k))
         big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
+        passes = 1
+        while big is not None and big.width < size[0] and passes < MAX_SR_PASSES:
+            big = sr.run(big)
+            passes += 1
         out = None
         if mode == "fsr" and fsr is not None:
             from fsr_cli import fsr_upscale
@@ -320,7 +331,7 @@ def main():
     ap.add_argument("--scale", type=float, metavar="N",
                     help="upscale every image by N (e.g. 2). Overrides --upscale-to. "
                          "screenshot mode rounds N up to an integer. Without --mode implies screenshot")
-    ap.add_argument("--model", help="super-resolution model for illust/photo: a path, or a file name or "
+    ap.add_argument("--model", help="super-resolution model for the AI modes: a path, or a file name or "
                                     "part of one inside --model-dir (e.g. up4x, UltraSharp). "
                                     "Defaults to models/defaults.json, then the built-in default for the mode")
     ap.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR),
@@ -347,7 +358,7 @@ def main():
     if not args.inputs or not args.output:
         ap.error("inputs and -o/--output are required")
     if args.model and args.mode not in AI_MODELS:
-        ap.error("--model needs --mode illust or --mode photo")
+        ap.error("--model needs an AI mode: " + ", ".join(AI_MODELS))
 
     files = collect(args.inputs, args.sort)
     if not files:
