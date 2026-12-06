@@ -3,7 +3,8 @@
 Small images can be upscaled so they stay crisp on high-res screens and projectors.
 
 - No margins. Each page has the same aspect ratio and size as its image.
-- JPEGs are embedded as-is (no re-encoding, no quality loss). PNGs are lossless.
+- By default JPEGs are embedded as-is and PNGs are lossless.
+- --image-format jpeg re-encodes final images with --jpeg-quality (default 85).
 - By default 1 pixel = 1 pt (72 dpi). Change with --dpi.
 - By default the PDF asks the viewer to open with the whole page fitted (--no-fit to disable).
 - Transparent images are flattened onto white only if img2pdf cannot embed them directly.
@@ -26,8 +27,9 @@ upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
               Direct3D 11). Falls back to edge when the exe is not available.
   illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
-  * illust/photo let the AI invent detail. Do not use them where the exact content matters.
-  * illust/photo need spandrel (+PyTorch) and a model file; otherwise Lanczos is used instead.
+  comic       Auto-select MangaJaNai for monochrome pages, IllustrationJaNai for color pages.
+  * illust/photo/comic let the AI invent detail. Do not use them where the exact content matters.
+  * AI modes need spandrel (+PyTorch) and model files. See README for setup.
       pip install spandrel        (uses the GPU via MPS on Apple Silicon, CUDA on NVIDIA)
     Default models in models/ (the first one found is used):
       illust: up2x-latest-conservative.pth   (Real-CUGAN, https://github.com/bilibili/ailab)
@@ -66,12 +68,14 @@ MODES = {
     "fsr": "official AMD FSR 1 (EASU + RCAS) via FidelityFX_CLI.exe; Windows only, falls back to edge",
     "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
+    "comic": "AI super-resolution; auto-select MangaJaNai for monochrome, IllustrationJaNai for color",
 }
 # Default models per mode, in order of preference; the first one found in --model-dir is used.
 AI_MODELS = {
     "illust": ["up2x-latest-conservative.pth", "RealESRGAN_x4plus_anime_6B.pth"],
     "photo": ["RealESRGAN_x4plus.pth"],
 }
+AI_MODES = set(AI_MODELS) | {"comic"}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 MODEL_EXTS = (".pth", ".safetensors")
 DEFAULTS_FILE = "defaults.json"  # optional, in --model-dir: {"illust": "<model>", "photo": "<model>"}
@@ -182,6 +186,25 @@ def flatten(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+def encode_jpeg(data: bytes, quality: int) -> bytes:
+    """Compress the final pixels; preserve orientation and flatten alpha on white."""
+    with Image.open(io.BytesIO(data)) as source:
+        im = ImageOps.exif_transpose(source)
+        if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+            grayscale = im.mode == "LA"
+            rgba = im.convert("RGBA")
+            im = Image.new("RGB", rgba.size, "white")
+            im.paste(rgba, mask=rgba.getchannel("A"))
+            if grayscale:
+                im = im.convert("L")
+        elif im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        # Full chroma resolution helps preserve colored lines and small text.
+        im.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
+        return buf.getvalue()
+
+
 class SR:
     """Super-resolution model loaded with spandrel, lazily on first use."""
 
@@ -253,6 +276,29 @@ class SR:
         return out
 
 
+class ComicSR:
+    """Choose a model for each page, retaining only the most recently used model."""
+
+    def __init__(self, model_dir: Path, tile: int, target=None, scale=None):
+        self.model_dir, self.tile = model_dir, tile
+        self.target, self.scale = target, scale
+        self.sr = None
+
+    def run(self, im):
+        from manga_models import is_color_image, select_model
+
+        color = is_color_image(im)
+        scale = self.scale if self.scale is not None else self.target / im.width
+        try:
+            path = select_model(self.model_dir, color=color, height=im.height, scale=scale)
+        except FileNotFoundError as e:
+            sys.exit(str(e))
+        print(f"  comic: {'color' if color else 'monochrome'}, {im.height}px high -> {path.name}")
+        if self.sr is None or self.sr.model_path != path:
+            self.sr = SR(path, self.tile)
+        return self.sr.run(im)
+
+
 def sharpen(im, percent):
     f = ImageFilter.UnsharpMask(radius=1.2, percent=percent, threshold=2)
     if im.mode in ("RGBA", "LA"):
@@ -281,7 +327,7 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
     else:
         k = scale if scale is not None else target / im.width
         size = (round(im.width * k), round(im.height * k))
-        big = sr.run(im) if (mode in AI_MODELS and sr is not None) else None
+        big = sr.run(im) if (mode in AI_MODES and sr is not None) else None
         out = None
         if mode == "fsr" and fsr is not None:
             from fsr_cli import fsr_upscale
@@ -307,6 +353,12 @@ def main():
     ap = argparse.ArgumentParser(description="Combine images into a borderless, one-image-per-page PDF")
     ap.add_argument("inputs", nargs="*", help="image files or folders")
     ap.add_argument("-o", "--output", help="output PDF")
+    ap.add_argument("--image-format", choices=["auto", "jpeg"], default="auto",
+                    help="PDF image encoding: auto preserves existing behavior; jpeg re-compresses "
+                         "every final image after upscaling (default: auto)")
+    ap.add_argument("--jpeg-quality", type=int, metavar="N",
+                    help="JPEG quality 1-100 for --image-format jpeg (default: 85); "
+                         "lower values reduce size and quality")
     ap.add_argument("--dpi", type=float, default=72.0,
                     help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
@@ -320,9 +372,10 @@ def main():
     ap.add_argument("--scale", type=float, metavar="N",
                     help="upscale every image by N (e.g. 2). Overrides --upscale-to. "
                          "screenshot mode rounds N up to an integer. Without --mode implies screenshot")
-    ap.add_argument("--model", help="super-resolution model for illust/photo: a path, or a file name or "
+    ap.add_argument("--model", help="super-resolution model for illust/photo/comic: a path, or a file name or "
                                     "part of one inside --model-dir (e.g. up4x, UltraSharp). "
-                                    "Defaults to models/defaults.json, then the built-in default for the mode")
+                                    "Overrides comic auto-selection; illust/photo use models/defaults.json, "
+                                    "then the built-in default for the mode")
     ap.add_argument("--model-dir", default=str(DEFAULT_MODEL_DIR),
                     help="folder holding the models (default: models/ next to this script)")
     ap.add_argument("--list-models", action="store_true",
@@ -341,13 +394,21 @@ def main():
     args = ap.parse_args()
     model_dir = Path(args.model_dir).expanduser()
 
+    if args.jpeg_quality is not None:
+        if not 1 <= args.jpeg_quality <= 100:
+            ap.error("--jpeg-quality must be between 1 and 100")
+        if args.image_format != "jpeg":
+            ap.error("--jpeg-quality requires --image-format jpeg")
+    else:
+        args.jpeg_quality = 85
+
     if args.list_models:
         list_models(model_dir)
         return
     if not args.inputs or not args.output:
         ap.error("inputs and -o/--output are required")
-    if args.model and args.mode not in AI_MODELS:
-        ap.error("--model needs --mode illust or --mode photo")
+    if args.model and args.mode not in AI_MODES:
+        ap.error("--model needs --mode illust, --mode photo or --mode comic")
 
     files = collect(args.inputs, args.sort)
     if not files:
@@ -379,10 +440,13 @@ def main():
         else:
             fsr = (cli, args.fsr_sharpness)
             print(f"FidelityFX CLI: {cli}")
-    if args.mode in AI_MODELS:
-        model = (resolve_model(args.model, model_dir) if args.model
-                 else default_model(args.mode, model_dir))
-        sr = SR(model, args.tile)
+    if args.mode in AI_MODES:
+        if args.mode == "comic" and not args.model:
+            sr = ComicSR(model_dir, args.tile, target=args.upscale_to, scale=args.scale)
+        else:
+            model = (resolve_model(args.model, model_dir) if args.model
+                     else default_model(args.mode, model_dir))
+            sr = SR(model, args.tile)
         print(f"note: {args.mode} mode lets the AI invent detail. "
               "Do not use it where the exact content matters.")
 
@@ -400,11 +464,15 @@ def main():
             if r:
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
+        if args.image_format == "jpeg":
+            data = encode_jpeg(data, args.jpeg_quality)
         try:
             # Try each image on its own and convert only the ones img2pdf rejects
             img2pdf.convert(data, layout_fun=layout, rotation=img2pdf.Rotation.ifvalid)
             pages.append(data)
         except Exception:
+            if args.image_format == "jpeg":
+                raise  # Do not silently replace requested JPEG compression with PNG.
             pages.append(flatten(data))
         factors.append(factor)
 

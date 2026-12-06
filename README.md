@@ -21,6 +21,32 @@ pip install -r requirements.txt
 | `--sort name\|mtime` | `name` | Order inside a folder. `name` is natural order (img2 < img10), `mtime` is modification time (capture order) |
 | `--no-fit` | off | Do not ask the viewer to open the PDF fitted to the window. By default the request is added (Acrobat honors it; macOS Preview may ignore it) |
 
+## Smaller PDFs with JPEG compression
+
+Upscaling increases pixel count (2x in width/height means 4x as many pixels; 4x means 16x).
+By default, upscaled images are stored losslessly, so the PDF can be much larger than the original
+JPEG files. Use `--image-format jpeg` to re-compress each final image after all upscaling and resizing.
+
+| Option | Default | Description |
+|---|---|---|
+| `--image-format auto\|jpeg` | `auto` | `auto` keeps the existing output behavior: untouched JPEG inputs are embedded as-is and upscaled images use lossless PNG. `jpeg` re-encodes every page image, including images that did not need upscaling |
+| `--jpeg-quality N` | `85` in JPEG mode | JPEG quality from 1 to 100. Requires `--image-format jpeg`. Lower values reduce quality and usually reduce file size; 100 is still lossy |
+
+```powershell
+# Hybrid comic upscaling, then JPEG compression of the final images
+.\.venv\Scripts\python.exe upscale2pdf.py -o comic-small.pdf .\imgs --mode comic --scale 2 --image-format jpeg --jpeg-quality 85
+
+# Re-compress source images into a PDF without upscaling
+.\.venv\Scripts\python.exe upscale2pdf.py -o compact.pdf .\imgs --image-format jpeg --jpeg-quality 80
+```
+
+This works with every upscaling mode. Image dimensions, PDF page size and order are preserved;
+source files are never overwritten. Transparent pixels are composited on white because JPEG does
+not support alpha. Grayscale images stay grayscale; RGB images use full chroma resolution (4:4:4)
+to reduce color bleeding around lines and text. JPEG can introduce artifacts around text and
+halftones, and actual size savings depend on the images. Omitting `--image-format jpeg` retains
+the previous output behavior. Input is still image files/folders, not an existing PDF.
+
 ## Page size
 
 These only decide the page size. The pixels of the embedded image do not change.
@@ -48,8 +74,9 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 | `fsr` | Same as `edge`, Windows only | The official AMD FSR 1 (EASU + RCAS) via `FidelityFX_CLI.exe` on the GPU | Only interpolated, nothing invented |
 | `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
+| `comic` | Manga folders with monochrome and color pages | Automatically selects MangaJaNai or IllustrationJaNai per page | AI invents detail |
 
-Do not use `illust` / `photo` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
+Do not use `illust` / `photo` / `comic` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
 
 ## Edge-adaptive upscaling (`edge`)
 
@@ -110,13 +137,13 @@ python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --fsr-cli C:\tools\FidelityF
 - If the exe is not found, the OS is not Windows, or a run fails (e.g. no Direct3D 11 device),
   it prints a note and uses `edge` instead, so the PDF is still produced.
 
-## AI super-resolution (`illust` / `photo`)
+## AI super-resolution (`illust` / `photo` / `comic`)
 
-Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or the model is missing, it warns and falls back to Lanczos + sharpening.
+Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or an explicitly selected/default model is missing, it warns and falls back to Lanczos + sharpening. Automatic `comic` selection requires the appropriate model family to be installed, as described below.
 
 | Option | Default | Description |
 |---|---|---|
-| `--model NAME` | `defaults.json`, then the built-in default for the mode | Model to use: a path, or a file name or part of one inside `--model-dir` (e.g. `up4x`, `UltraSharp`). `.pth` / `.safetensors`. Only use models from trusted sources: loading a `.pth` can execute code |
+| `--model NAME` | Automatic per-page selection for `comic`; `defaults.json`, then the built-in default for `illust`/`photo` | Model to use: a path, or a file name or part of one inside `--model-dir` (e.g. `up4x`, `UltraSharp`). Overrides automatic selection. `.pth` / `.safetensors`. Only use models from trusted sources: loading a `.pth` can execute code |
 | `--model-dir DIR` | `models/` next to the script | Where the default models are looked up; the first file found is used. illust: `up2x-latest-conservative.pth`, then `RealESRGAN_x4plus_anime_6B.pth`. photo: `RealESRGAN_x4plus.pth` |
 | `--list-models` | | List the models in `--model-dir` with architecture, scale and which mode uses each by default, then exit |
 | `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
@@ -139,11 +166,50 @@ Models in models:
   up4x-latest-conservative.pth             RealCUGAN, x4
 ```
 
-To change the default model per mode, create `models/defaults.json` (names are matched like `--model`):
+To change the default model for `illust` or `photo`, create `models/defaults.json` (names are matched like `--model`):
 
 ```
 {"illust": "up4x-latest-conservative", "photo": "4x-UltraSharp"}
 ```
+
+### Hybrid comic mode
+
+`--mode comic` selects a model for each page using the official
+[MangaJaNai and IllustrationJaNai V1 models](https://github.com/the-database/MangaJaNai/releases/tag/1.0.0):
+
+- Monochrome pages use MangaJaNai, choosing the installed variant closest to the original image
+  height (1200, 1300, 1400, 1500, 1600, 1920 or 2048px).
+- Color pages use IllustrationJaNai ESRGAN. A page is classified as color when at least 0.1% of a
+  thumbnail's pixels have an RGB channel difference greater than 12/255. Transparent areas are
+  composited on white for detection. This tolerates small compression artifacts; very faint or tiny
+  colored areas may be classified as monochrome.
+- Requested factors up to 2x use a native 2x model; larger factors use a native 4x model. Lanczos
+  then matches the requested size. Only one model is retained at a time to limit GPU memory use.
+- `--model` overrides automatic selection for the whole run. `models/defaults.json` applies only
+  to `illust` and `photo`. Missing models for an automatic selection stop with a setup message.
+
+Setup: install the AI dependencies above, then download `MangaJaNai_V1_ModelsOnly.zip` and
+`IllustrationJaNai_V1_ModelsOnly.zip` from the author's release linked above. Extract their `.pth`
+files directly into `models/`. For automatic selection, install all 14 MangaJaNai ESRGAN models
+and the 2x/4x IllustrationJaNai ESRGAN models. The IllustrationJaNai DAT2 model is optional and
+is not selected automatically.
+
+```powershell
+# Mixed monochrome/color folder, every page x2 (PowerShell, project virtual environment)
+.\.venv\Scripts\python.exe upscale2pdf.py -o comic.pdf .\imgs --mode comic --scale 2
+
+# Use native 4x models, selected separately for each page
+.\.venv\Scripts\python.exe upscale2pdf.py -o comic4x.pdf .\imgs --mode comic --scale 4
+
+# Explicitly select a model instead of automatic color/height detection
+.\.venv\Scripts\python.exe upscale2pdf.py -o out.pdf .\imgs --mode comic --scale 2 --model 2x_MangaJaNai_1200p
+```
+
+Without `--scale`, the usual `--upscale-to` behavior applies (default width: 1920px); pages already
+at least that wide are left as-is. Selection uses the source height after EXIF orientation, not the
+requested output height. MangaJaNai is intended for monochrome digital manga; color covers and
+pages should use IllustrationJaNai. See the [author's README](https://github.com/the-database/MangaJaNai)
+for model guidance and the model distribution's own terms.
 
 ### Setup by platform
 
@@ -228,4 +294,4 @@ python3 upscale2pdf.py -o photos.pdf ./imgs/ --mode photo --scale 2
 
 ## License
 
-MIT ([LICENSE](LICENSE)). The Real-ESRGAN and Real-CUGAN models are not included and are covered by their own licenses.
+MIT ([LICENSE](LICENSE)). The Real-ESRGAN, Real-CUGAN, MangaJaNai and IllustrationJaNai models are not included in the repository and are covered by their own licenses.
