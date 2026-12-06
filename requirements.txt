@@ -2,5 +2,5 @@ img2pdf
 Pillow
 # --mode edge
 numpy
-# Optional: AI super-resolution (--mode illust/photo/textai) and training/ (also needs PyTorch)
+# Optional: AI super-resolution (--mode illust/photo/comic/textai) and training/ (also needs PyTorch)
 # spandrel
