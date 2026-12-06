@@ -75,8 +75,9 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 | `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 | `comic` | Manga folders with monochrome and color pages | Automatically selects MangaJaNai or IllustrationJaNai per page | AI invents detail |
+| `textai` | Screenshots, UI, small text (smooth jaggies, crisp glyphs) | AI super-resolution, a small 2x model you train yourself (see below) | AI invents detail |
 
-Do not use `illust` / `photo` / `comic` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
+Do not use `illust` / `photo` / `comic` / `textai` where the exact content matters (e.g. evidence screenshots): the model can reshape small text and lines.
 
 ## Edge-adaptive upscaling (`edge`)
 
@@ -137,9 +138,9 @@ python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --fsr-cli C:\tools\FidelityF
 - If the exe is not found, the OS is not Windows, or a run fails (e.g. no Direct3D 11 device),
   it prints a note and uses `edge` instead, so the PDF is still produced.
 
-## AI super-resolution (`illust` / `photo` / `comic`)
+## AI super-resolution (`illust` / `photo` / `comic` / `textai`)
 
-Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or an explicitly selected/default model is missing, it warns and falls back to Lanczos + sharpening. Automatic `comic` selection requires the appropriate model family to be installed, as described below.
+Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). A 2x model is run again on its own output (up to 3 passes, not in `comic`) while the image is still narrower than the target. Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or an explicitly selected/default model is missing, it warns and falls back to Lanczos + sharpening. Automatic `comic` selection requires the appropriate model family to be installed, as described below.
 
 | Option | Default | Description |
 |---|---|---|
@@ -273,6 +274,52 @@ Its weights are not on GitHub releases: download them from the links in the offi
 when loaded). If the file is missing, `illust` uses `RealESRGAN_x4plus_anime_6B.pth` instead.
 Other Real-CUGAN weights (e.g. `up4x-latest-conservative.pth`, `up2x-latest-no-denoise.pth`) work with `--model`.
 
+## Train a 2x text model (`textai`)
+
+Public models are trained on photos, anime or scanned books, so none really targets screenshots and UI.
+`training/` builds one: a small 2x network (Real-ESRGAN "Compact", about 0.26M parameters) trained on
+synthetic screenshots, so it learns to smooth jaggies and keep glyphs crisp at 2x.
+
+1. Generate pairs. Text in many fonts and sizes (HTTP, code, prose, random strings, optional Japanese),
+   UI boxes, grids, diagonal lines and circles, on light/dark/colored themes. The low-res input is made
+   antialiased, aliased (jaggies) or slightly blurred, sometimes JPEG-compressed. Fonts come from the OS
+   font folders (or `--fonts DIR`); more fonts give a more general model.
+
+   ```
+   cd training
+   python gen_data.py --out data --count 4000 --jp
+   ```
+
+2. Train. Uses CUDA, then Apple MPS, then the CPU. Install PyTorch and spandrel as in
+   [Setup by platform](#setup-by-platform) first.
+
+   ```
+   python train.py --data data --out runs/text2x
+   ```
+
+   It prints validation PSNR against bicubic and nearest-neighbor every 2000 steps and saves the best
+   model to `runs/text2x/2x-text-compact.safetensors`. Interrupt it at any time; running the same command
+   again resumes from `runs/text2x/last.pt`. The first 30% of steps use an MSE loss (L1 alone tends to
+   stall at nearest-neighbor), the rest L1 plus an edge loss for crisp strokes.
+
+3. Use it. Copy the file into `models/`:
+
+   ```
+   cp runs/text2x/2x-text-compact.safetensors ../models/
+   cd ..
+   python3 upscale2pdf.py -o out.pdf ./imgs/ --mode textai --scale 2
+   ```
+
+| Option (`train.py`) | Default | Description |
+|---|---|---|
+| `--steps N` | `60000` | Training steps. Roughly minutes on an NVIDIA GPU, hours on a CPU |
+| `--batch N` / `--patch PX` | `16` / `64` | Batch size and low-res crop size. Lower them if out of memory |
+| `--feat N` / `--conv N` | `48` / `12` | Network width and depth. Bigger is slower but can be sharper |
+| `--name NAME` | `2x-text-compact` | File name of the exported model |
+| `--device` | `auto` | `cuda`, `mps` or `cpu` |
+
+Like the other AI modes, `textai` can reshape tiny glyphs. Keep `screenshot` for evidence.
+
 ## Examples
 
 ```
@@ -287,6 +334,9 @@ python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode edge
 
 # Upscale illustrations with AI
 python3 upscale2pdf.py -o illust.pdf ./imgs/ --mode illust
+
+# Small screenshots x2 with your own text model
+python3 upscale2pdf.py -o shots.pdf ./imgs/ --mode textai --scale 2
 
 # Upscale every photo x2 with AI
 python3 upscale2pdf.py -o photos.pdf ./imgs/ --mode photo --scale 2

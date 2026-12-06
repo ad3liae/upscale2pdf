@@ -12,3 +12,6 @@ __pycache__/
 *.tiff
 *.webp
 .DS_Store
+# training/ outputs
+training/data/
+training/runs/
