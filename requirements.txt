@@ -1,5 +1,8 @@
 img2pdf
 Pillow
+# PDF image extraction and rendering of composite pages
+pikepdf>=10.18
+pypdfium2>=5
 # --mode edge
 numpy
 # Optional: AI super-resolution (--mode illust/photo/comic/textai) and training/ (also needs PyTorch)

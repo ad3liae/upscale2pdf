@@ -1,6 +1,6 @@
 # upscale2pdf
 
-Combine images (PNG/JPEG/GIF/BMP/TIFF/WebP) into a borderless, one-image-per-page PDF. Small images can be upscaled so they stay crisp on high-res screens and projectors. Built on [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf).
+Combine images (PNG/JPEG/GIF/BMP/TIFF/WebP) or rebuild image-based PDFs into a borderless, one-image-per-page PDF. Small images can be upscaled so they stay crisp on high-res screens and projectors. Built on [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf).
 
 ```
 python3 upscale2pdf.py -o out.pdf [inputs...] [options]
@@ -16,12 +16,75 @@ pip install -r requirements.txt
 
 | Option | Default | Description |
 |---|---|---|
-| inputs (positional) | required | Image files or folders. Several can be given; they appear in the order given. Images inside a folder follow `--sort`. Hidden files are skipped |
-| `-o`, `--output` | required | Output PDF path |
+| inputs (positional) | required | Images, folders of images, or explicit PDF files. Inputs appear in the order given. Images inside a folder follow `--sort`. Hidden files and PDFs in folders are skipped |
+| `-o`, `--output` | one output option required | Output PDF path; mutually exclusive with `--output-dir` |
+| `--output-dir DIR` | off | Save individual images instead of a PDF. Keep input filename stems; PNG by default, or JPEG with `--image-format jpeg`. Existing files and duplicate output names are rejected |
 | `--sort name\|mtime` | `name` | Order inside a folder. `name` is natural order (img2 < img10), `mtime` is modification time (capture order) |
 | `--no-fit` | off | Do not ask the viewer to open the PDF fitted to the window. By default the request is added (Acrobat honors it; macOS Preview may ignore it) |
 
-## Smaller PDFs with JPEG compression
+## Rebuild an image-based PDF
+
+Pass a PDF directly to recover the proportions of its embedded images. For example, a
+1650×1903 cover stretched to fill a 612×792 pt page becomes 612×705.84 pt with the first command.
+The second command exports the pages as numbered PNG files.
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py book.pdf -o rebuilt.pdf --width 612
+.\.venv\Scripts\python.exe upscale2pdf.py book.pdf --output-dir .\pages
+```
+
+Each PDF page produces one output page or file (`book-0001.png`, `book-0002.png`, …).
+The PDF page order is preserved, including repeated pages. Use `--width` to give all pages
+the same display width without resampling the images. Without it, page size follows the
+recovered pixels and `--dpi`. Upscaling, sharpening and encoding options work as for images.
+
+| `--pdf-input` | Behavior |
+|---|---|
+| `auto` (default) | Extract the image on single-image pages, honoring rotation and flips. Render pages with multiple images, visible text or other artwork, blank pages, or unsupported images, and report each fallback. |
+| `extract` | Use only the image drawn over the largest area on each page. Discard other artwork and text. Stop with the page number if an image cannot be extracted. |
+| `render` | Rasterize every page as displayed, retaining margins and any stretching. |
+
+Extraction uses the full stored image, ignoring PDF margins and clipping. It cannot correct
+distortion already present in the pixels. Ordinary unmodified JPEGs are copied without
+recompression to PDF output in the default encoding. Rendering uses 144 dpi, capped at
+4096 px on the long side. The result is image-only: bookmarks, interactive links, searchable
+text and other PDF features are not transferred. Use a different path for the output.
+
+## Output individual images
+
+Use `--output-dir` instead of `-o` to save the upscaled images themselves. For photos smaller than
+1920px wide, this makes every output exactly 1920px wide while preserving its aspect ratio:
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py .\imgs --output-dir .\upscaled --mode photo --upscale-to 1920 --image-format jpeg --jpeg-quality 90
+```
+
+`--image-format png` saves lossless PNGs; `auto` also uses PNG in image-folder mode. JPEG output
+uses `.jpg` regardless of the input extension. Files are written one at a time without creating
+a PDF. Source files are never overwritten. Choose a new output directory for another run.
+
+`--upscale-to` only enlarges smaller images: images already at least that wide are not resized.
+`--scale` multiplies each image's own dimensions, so it does not equalize widths of different-sized
+inputs. `--width` sets the PDF page width in points and is not an image resizing option; it is
+rejected with `--output-dir`, along with non-default `--dpi` and `--no-fit`.
+
+## Final sharpening
+
+`--sharpness N` adds sharpening after super-resolution and resizing, before PNG/JPEG encoding.
+It works with image-folder and PDF output, including images that did not need upscaling.
+The range is 0-500 percent: `0` (default) adds nothing, `50` is a light starting point, and larger
+values strengthen edge contrast. The filter is unsharp masking with radius 1.2px and threshold 2.
+Image dimensions and alpha are preserved; this finishing filter supports 8-bit images.
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py .\imgs --output-dir .\upscaled-sharp --mode photo --upscale-to 1920 --sharpness 50 --image-format png
+```
+
+This is additional sharpening on top of the chosen mode/model's result. It can emphasize noise
+and halos at high settings; `0` preserves the previous behavior, including each mode's built-in
+sharpening. PNG saves the sharpened pixels losslessly, but sharpening itself changes the pixels.
+
+## Image encoding (auto, PNG or JPEG)
 
 Upscaling increases pixel count (2x in width/height means 4x as many pixels; 4x means 16x).
 By default, upscaled images are stored losslessly, so the PDF can be much larger than the original
@@ -29,10 +92,13 @@ JPEG files. Use `--image-format jpeg` to re-compress each final image after all 
 
 | Option | Default | Description |
 |---|---|---|
-| `--image-format auto\|jpeg` | `auto` | `auto` keeps the existing output behavior: untouched JPEG inputs are embedded as-is and upscaled images use lossless PNG. `jpeg` re-encodes every page image, including images that did not need upscaling |
+| `--image-format auto\|png\|jpeg` | `auto` | For PDF output, `auto` embeds untouched JPEG inputs as-is and uses lossless PNG for upscaled images. With `--output-dir`, `auto` saves PNGs. `png` losslessly encodes every final image, including decoded JPEG inputs. `jpeg` re-compresses every final image with quality loss |
 | `--jpeg-quality N` | `85` in JPEG mode | JPEG quality from 1 to 100. Requires `--image-format jpeg`. Lower values reduce quality and usually reduce file size; 100 is still lossy |
 
 ```powershell
+# Hybrid comic upscaling, with lossless final image encoding
+.\.venv\Scripts\python.exe upscale2pdf.py -o comic-lossless.pdf .\imgs --mode comic --scale 2 --image-format png
+
 # Hybrid comic upscaling, then JPEG compression of the final images
 .\.venv\Scripts\python.exe upscale2pdf.py -o comic-small.pdf .\imgs --mode comic --scale 2 --image-format jpeg --jpeg-quality 85
 
@@ -40,12 +106,24 @@ JPEG files. Use `--image-format jpeg` to re-compress each final image after all 
 .\.venv\Scripts\python.exe upscale2pdf.py -o compact.pdf .\imgs --image-format jpeg --jpeg-quality 80
 ```
 
-This works with every upscaling mode. Image dimensions, PDF page size and order are preserved;
-source files are never overwritten. Transparent pixels are composited on white because JPEG does
+These options work with every upscaling mode. Image dimensions, PDF page size and order are preserved;
+source files are never overwritten. In JPEG mode, transparent pixels are composited on white because JPEG does
 not support alpha. Grayscale images stay grayscale; RGB images use full chroma resolution (4:4:4)
 to reduce color bleeding around lines and text. JPEG can introduce artifacts around text and
-halftones, and actual size savings depend on the images. Omitting `--image-format jpeg` retains
-the previous output behavior. Input is still image files/folders, not an existing PDF.
+halftones, and actual size savings depend on the images. The default `auto` retains the previous
+output behavior.
+
+PNG mode adds no lossy compression to the final pixels and preserves transparency where supported
+by the PDF encoder. "Lossless" refers to final pixel encoding, not to AI upscaling or resizing, which
+change the image. Converting a JPEG to PNG does not restore detail already lost in the JPEG and
+usually increases size. Upscaled images already use PNG in `auto`, so explicit `png` does not make
+those PDFs smaller. The PDF contains losslessly compressed image streams, not attached `.png` files.
+
+PNG mode preserves RGB, grayscale, palette and alpha images, and 16-bit grayscale inputs. Existing
+PNG data is reused when no orientation change is needed, preserving its bit depth. Pixel formats
+that cannot be converted losslessly through this encoder (such as CMYK or high-bit-depth color TIFF)
+are rejected rather than silently reduced; use `auto` for those inputs. This is not an archival
+round-trip of all source metadata or all source formats. `--jpeg-quality` is only valid in JPEG mode.
 
 ## Page size
 
@@ -71,7 +149,6 @@ By default only images narrower than `--upscale-to` are upscaled; with `--scale 
 | `screenshot` | Screenshots, tables/charts exported from software | Nearest-neighbor, integer factor (pixels duplicated) | Unchanged |
 | `text` | Scanned or photographed documents, tables, charts | Lanczos + mild sharpening | Practically unchanged |
 | `edge` | Illustrations, line art, diagrams, logos | Edge-adaptive interpolation (FSR1-like EASU + RCAS), no AI | Only interpolated, nothing invented |
-| `fsr` | Same as `edge`, Windows only | The official AMD FSR 1 (EASU + RCAS) via `FidelityFX_CLI.exe` on the GPU | Only interpolated, nothing invented |
 | `illust` | Illustrations, clip art | AI super-resolution (Real-CUGAN; falls back to the Real-ESRGAN anime model) | AI invents detail |
 | `photo` | Photos | AI super-resolution (Real-ESRGAN general model) | AI invents detail |
 | `comic` | Manga folders with monochrome and color pages | Automatically selects MangaJaNai or IllustrationJaNai per page | AI invents detail |
@@ -104,39 +181,8 @@ python3 upscale2pdf.py -o out.pdf ./imgs/ --mode edge --scale 2    # every image
 
 Speed: roughly 4 seconds for a 360x200 image to 1920px on a laptop CPU.
 
-## Official AMD FSR 1 on Windows (`fsr`)
-
-`--mode fsr` runs AMD's own command-line tool,
-[FidelityFX CLI](https://github.com/GPUOpen-Effects/FidelityFX-CLI) (MIT), with `subprocess`. It applies
-the official FSR 1 shaders on the GPU through Direct3D 11, so it is the reference version of what
-`edge` approximates in numpy. For each image that needs upscaling it runs:
-
-```
-FidelityFX_CLI.exe -Mode EASU -Scale <W> <H> in.png up.png
-FidelityFX_CLI.exe -Mode RCAS -Sharpness <stops> up.png out.png
-```
-
-Setup (Windows only):
-
-1. Download the latest release (v1.0.3 at the time of writing) from
-   https://github.com/GPUOpen-Effects/FidelityFX-CLI/releases and unzip it.
-2. Put `FidelityFX_CLI.exe` next to `upscale2pdf.py` (or in `tools/` next to it, or anywhere on `PATH`),
-   or pass its location with `--fsr-cli`.
-
-```
-python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr
-python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --scale 2 --fsr-sharpness 0.5
-python upscale2pdf.py -o out.pdf .\imgs\ --mode fsr --fsr-cli C:\tools\FidelityFX_CLI.exe
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `--fsr-cli PATH` | `PATH`, then next to the script | Location of `FidelityFX_CLI.exe` |
-| `--fsr-sharpness STOPS` | `0.2` | RCAS sharpness in stops: `0` is the sharpest, each `+1` halves the sharpening. Negative skips RCAS |
-
-- Alpha channels are upscaled separately with Lanczos (the CLI gets RGB only).
-- If the exe is not found, the OS is not Windows, or a run fails (e.g. no Direct3D 11 device),
-  it prints a note and uses `edge` instead, so the PDF is still produced.
+`--mode fsr` (AMD FidelityFX CLI on Windows) was removed. It is still accepted and runs as `edge`
+with a note; `--fsr-cli` and `--fsr-sharpness` are ignored.
 
 ## AI super-resolution (`illust` / `photo` / `comic` / `textai`)
 
@@ -147,7 +193,7 @@ Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). A 2x mod
 | `--model NAME` | Automatic per-page selection for `comic`; `defaults.json`, then the built-in default for `illust`/`photo` | Model to use: a path, or a file name or part of one inside `--model-dir` (e.g. `up4x`, `UltraSharp`). Overrides automatic selection. `.pth` / `.safetensors`. Only use models from trusted sources: loading a `.pth` can execute code |
 | `--model-dir DIR` | `models/` next to the script | Where the default models are looked up; the first file found is used. illust: `up2x-latest-conservative.pth`, then `RealESRGAN_x4plus_anime_6B.pth`. photo: `RealESRGAN_x4plus.pth` |
 | `--list-models` | | List the models in `--model-dir` with architecture, scale and which mode uses each by default, then exit |
-| `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
+| `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling. On Apple Silicon (MPS) larger tiles or 0 were several times slower in testing; keep 256 |
 
 ### Using several models
 
@@ -189,9 +235,10 @@ To change the default model for `illust` or `photo`, create `models/defaults.jso
 - `--model` overrides automatic selection for the whole run. `models/defaults.json` applies only
   to `illust` and `photo`. Missing models for an automatic selection stop with a setup message.
 
-Setup: install the AI dependencies above, then download `MangaJaNai_V1_ModelsOnly.zip` and
-`IllustrationJaNai_V1_ModelsOnly.zip` from the author's release linked above. Extract their `.pth`
-files directly into `models/`. For automatic selection, install all 14 MangaJaNai ESRGAN models
+Setup: install the AI dependencies above, then run `python3 fetch_models.py comic` (see
+[Download models](#download-models)). It downloads `MangaJaNai_V1_ModelsOnly.zip` and
+`IllustrationJaNai_V1_ModelsOnly.zip` from the author's release linked above and extracts their `.pth`
+files directly into `models/`. To do it by hand, extract the `.pth` files from both ZIPs into `models/`. For automatic selection, install all 14 MangaJaNai ESRGAN models
 and the 2x/4x IllustrationJaNai ESRGAN models. The IllustrationJaNai DAT2 model is optional and
 is not selected automatically.
 
@@ -212,9 +259,33 @@ requested output height. MangaJaNai is intended for monochrome digital manga; co
 pages should use IllustrationJaNai. See the [author's README](https://github.com/the-database/MangaJaNai)
 for model guidance and the model distribution's own terms.
 
+### Download models
+
+`fetch_models.py` downloads model weights from their authors' official releases into `models/`.
+Each download is checked against a pinned SHA-256 before it is saved, and files already in
+`models/` are kept. It uses only the Python standard library.
+
+```
+python3 fetch_models.py                # list groups and what is installed
+python3 fetch_models.py comic          # MangaJaNai + IllustrationJaNai (about 540 MB)
+python3 fetch_models.py illust photo   # Real-ESRGAN anime_6B + x4plus (about 85 MB)
+python3 fetch_models.py all
+```
+
+| Group | Files | License |
+|---|---|---|
+| `illust` | `RealESRGAN_x4plus_anime_6B.pth` | BSD-3-Clause (Real-ESRGAN) |
+| `photo` | `RealESRGAN_x4plus.pth` | BSD-3-Clause (Real-ESRGAN) |
+| `comic` | 14 MangaJaNai + 3 IllustrationJaNai `.pth` files | CC BY-NC 4.0 (non-commercial use only) |
+
+The weights are not part of this repository and keep their own licenses. Real-CUGAN, which
+`illust` prefers, has no direct download link and must be downloaded by hand (see below).
+`--model-dir DIR` selects another destination.
+
 ### Setup by platform
 
-Install PyTorch for your platform first, then spandrel, then download the models into `models/`.
+Install PyTorch for your platform first, then spandrel, then download the models into `models/`
+with `fetch_models.py` (or with the `curl` commands below).
 After setup, the first AI run prints the device in use, e.g. `model: RealESRGAN_x4plus.pth (x4, cuda)`.
 If it says `cpu` on a machine with a GPU, the CPU-only PyTorch was installed.
 
@@ -224,9 +295,7 @@ The default PyTorch build supports the GPU through MPS.
 
 ```
 pip install spandrel
-mkdir -p models && cd models
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python3 fetch_models.py illust photo
 ```
 
 Intel Macs run on the CPU.
@@ -240,12 +309,11 @@ Pick the CUDA version for your driver with the selector at https://pytorch.org/g
 ```
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install spandrel
-mkdir models; cd models
-curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python fetch_models.py illust photo
 ```
 
-Use `curl.exe`, not `curl` (an alias for `Invoke-WebRequest` in Windows PowerShell).
+To download by hand instead, use `curl.exe`, not `curl` (an alias for `Invoke-WebRequest` in
+Windows PowerShell), with the URLs listed in `fetch_models.py`.
 If `pip install -r requirements.txt` fails with a `cp932` (or other locale) decode error on a non-ASCII file,
 run `setx PYTHONUTF8 1` once and open a new terminal.
 
@@ -261,9 +329,7 @@ the Windows side; do not install a Linux NVIDIA driver inside WSL. Check with `n
 
 ```
 pip install spandrel
-mkdir -p models && cd models
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python3 fetch_models.py illust photo
 ```
 
 #### Real-CUGAN for `illust` (all platforms)
