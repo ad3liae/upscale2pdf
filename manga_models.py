@@ -38,7 +38,7 @@ def select_model(model_dir: Path, *, color: bool, height: int, scale: float) -> 
         family = "IllustrationJaNai" if color else "MangaJaNai"
         raise FileNotFoundError(
             f"No {native_scale}x {family} V1 ESRGAN model in {model_dir}. "
-            "Install the official model ZIPs (see README: Hybrid comic mode), "
+            "Run: python3 fetch_models.py comic  (or see README: Hybrid comic mode), "
             "or select an installed model explicitly with --model."
         )
     return min(candidates)[-1]
