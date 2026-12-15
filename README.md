@@ -225,7 +225,7 @@ Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the
 | `--model NAME` | Automatic per-page selection for `comic`; `defaults.json`, then the built-in default for `illust`/`photo` | Model to use: a path, or a file name or part of one inside `--model-dir` (e.g. `up4x`, `UltraSharp`). Overrides automatic selection. `.pth` / `.safetensors`. Only use models from trusted sources: loading a `.pth` can execute code |
 | `--model-dir DIR` | `models/` next to the script | Where the default models are looked up; the first file found is used. illust: `up2x-latest-conservative.pth`, then `RealESRGAN_x4plus_anime_6B.pth`. photo: `RealESRGAN_x4plus.pth` |
 | `--list-models` | | List the models in `--model-dir` with architecture, scale and which mode uses each by default, then exit |
-| `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling |
+| `--tile N` | `256` | Process the image in NxN px tiles. Lower it (e.g. 128) if out of memory, 0 disables tiling. On Apple Silicon (MPS) larger tiles or 0 were several times slower in testing; keep 256 |
 
 ### Using several models
 
@@ -267,9 +267,10 @@ To change the default model for `illust` or `photo`, create `models/defaults.jso
 - `--model` overrides automatic selection for the whole run. `models/defaults.json` applies only
   to `illust` and `photo`. Missing models for an automatic selection stop with a setup message.
 
-Setup: install the AI dependencies above, then download `MangaJaNai_V1_ModelsOnly.zip` and
-`IllustrationJaNai_V1_ModelsOnly.zip` from the author's release linked above. Extract their `.pth`
-files directly into `models/`. For automatic selection, install all 14 MangaJaNai ESRGAN models
+Setup: install the AI dependencies above, then run `python3 fetch_models.py comic` (see
+[Download models](#download-models)). It downloads `MangaJaNai_V1_ModelsOnly.zip` and
+`IllustrationJaNai_V1_ModelsOnly.zip` from the author's release linked above and extracts their `.pth`
+files directly into `models/`. To do it by hand, extract the `.pth` files from both ZIPs into `models/`. For automatic selection, install all 14 MangaJaNai ESRGAN models
 and the 2x/4x IllustrationJaNai ESRGAN models. The IllustrationJaNai DAT2 model is optional and
 is not selected automatically.
 
@@ -290,9 +291,33 @@ requested output height. MangaJaNai is intended for monochrome digital manga; co
 pages should use IllustrationJaNai. See the [author's README](https://github.com/the-database/MangaJaNai)
 for model guidance and the model distribution's own terms.
 
+### Download models
+
+`fetch_models.py` downloads model weights from their authors' official releases into `models/`.
+Each download is checked against a pinned SHA-256 before it is saved, and files already in
+`models/` are kept. It uses only the Python standard library.
+
+```
+python3 fetch_models.py                # list groups and what is installed
+python3 fetch_models.py comic          # MangaJaNai + IllustrationJaNai (about 540 MB)
+python3 fetch_models.py illust photo   # Real-ESRGAN anime_6B + x4plus (about 85 MB)
+python3 fetch_models.py all
+```
+
+| Group | Files | License |
+|---|---|---|
+| `illust` | `RealESRGAN_x4plus_anime_6B.pth` | BSD-3-Clause (Real-ESRGAN) |
+| `photo` | `RealESRGAN_x4plus.pth` | BSD-3-Clause (Real-ESRGAN) |
+| `comic` | 14 MangaJaNai + 3 IllustrationJaNai `.pth` files | CC BY-NC 4.0 (non-commercial use only) |
+
+The weights are not part of this repository and keep their own licenses. Real-CUGAN, which
+`illust` prefers, has no direct download link and must be downloaded by hand (see below).
+`--model-dir DIR` selects another destination.
+
 ### Setup by platform
 
-Install PyTorch for your platform first, then spandrel, then download the models into `models/`.
+Install PyTorch for your platform first, then spandrel, then download the models into `models/`
+with `fetch_models.py` (or with the `curl` commands below).
 After setup, the first AI run prints the device in use, e.g. `model: RealESRGAN_x4plus.pth (x4, cuda)`.
 If it says `cpu` on a machine with a GPU, the CPU-only PyTorch was installed.
 
@@ -302,9 +327,7 @@ The default PyTorch build supports the GPU through MPS.
 
 ```
 pip install spandrel
-mkdir -p models && cd models
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python3 fetch_models.py illust photo
 ```
 
 Intel Macs run on the CPU.
@@ -318,12 +341,11 @@ Pick the CUDA version for your driver with the selector at https://pytorch.org/g
 ```
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install spandrel
-mkdir models; cd models
-curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl.exe -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python fetch_models.py illust photo
 ```
 
-Use `curl.exe`, not `curl` (an alias for `Invoke-WebRequest` in Windows PowerShell).
+To download by hand instead, use `curl.exe`, not `curl` (an alias for `Invoke-WebRequest` in
+Windows PowerShell), with the URLs listed in `fetch_models.py`.
 If `pip install -r requirements.txt` fails with a `cp932` (or other locale) decode error on a non-ASCII file,
 run `setx PYTHONUTF8 1` once and open a new terminal.
 
@@ -339,9 +361,7 @@ the Windows side; do not install a Linux NVIDIA driver inside WSL. Check with `n
 
 ```
 pip install spandrel
-mkdir -p models && cd models
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
-curl -LO https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+python3 fetch_models.py illust photo
 ```
 
 #### Real-CUGAN for `illust` (all platforms)
