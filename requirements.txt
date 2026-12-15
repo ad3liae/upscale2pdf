@@ -5,5 +5,5 @@ pikepdf>=10.18
 pypdfium2>=5
 # --mode edge
 numpy
-# Optional: AI super-resolution (--mode illust/photo/comic)
+# Optional: AI super-resolution (--mode illust/photo/comic/textai) and training/ (also needs PyTorch)
 # spandrel
