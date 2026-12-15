@@ -26,8 +26,6 @@ upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
   text        Lanczos + mild sharpening. For scanned or photographed documents, tables, charts.
   edge        Edge-adaptive interpolation (FSR1-like EASU + RCAS, no AI, numpy). Smooth, sharp
               edges for illustrations, line art, diagrams. Nothing is invented.
-  fsr         The official AMD FSR 1 (EASU + RCAS) through FidelityFX_CLI.exe (Windows, GPU via
-              Direct3D 11). Falls back to edge when the exe is not available.
   illust      AI super-resolution (Real-CUGAN, or Real-ESRGAN anime model). For illustrations.
   photo       AI super-resolution (general model). For photos.
   comic       Auto-select MangaJaNai for monochrome pages, IllustrationJaNai for color pages.
@@ -69,7 +67,6 @@ MODES = {
     "screenshot": "nearest-neighbor, integer factor; pixels only duplicated, content unchanged",
     "text": "Lanczos + mild sharpening; for scanned/photographed documents, tables, charts",
     "edge": "edge-adaptive interpolation (FSR1-like, no AI); smooth lines, nothing invented",
-    "fsr": "official AMD FSR 1 (EASU + RCAS) via FidelityFX_CLI.exe; Windows only, falls back to edge",
     "illust": "AI super-resolution (Real-CUGAN or Real-ESRGAN anime model); invents detail",
     "photo": "AI super-resolution (general model); invents detail",
     "comic": "AI super-resolution; auto-select MangaJaNai for monochrome, IllustrationJaNai for color",
@@ -80,6 +77,8 @@ AI_MODELS = {
     "photo": ["RealESRGAN_x4plus.pth"],
 }
 AI_MODES = set(AI_MODELS) | {"comic"}
+# Modes that no longer exist, mapped to their replacement (fsr needed FidelityFX_CLI.exe on Windows).
+REMOVED_MODES = {"fsr": "edge"}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 MODEL_EXTS = (".pth", ".safetensors")
 DEFAULTS_FILE = "defaults.json"  # optional, in --model-dir: {"illust": "<model>", "photo": "<model>"}
@@ -374,7 +373,7 @@ def sharpen_final(data: bytes, percent: int) -> bytes:
         return buf.getvalue()
 
 
-def upscale(source, mode: str, sr, target=None, scale=None, fsr=None):
+def upscale(source, mode: str, sr, target=None, scale=None):
     """Upscale by a fixed factor (scale) or up to a width (target).
 
     Returns (PNG bytes, factor), or None when nothing needs to be done.
@@ -393,21 +392,13 @@ def upscale(source, mode: str, sr, target=None, scale=None, fsr=None):
         k = scale if scale is not None else target / im.width
         size = (round(im.width * k), round(im.height * k))
         big = sr.run(im) if (mode in AI_MODES and sr is not None) else None
-        out = None
-        if mode == "fsr" and fsr is not None:
-            from fsr_cli import fsr_upscale
-            try:
-                out = fsr_upscale(im, size, *fsr)
-            except (RuntimeError, OSError) as e:
-                print(f"  ! {e}; using edge instead", file=sys.stderr)
-        if out is None:
-            if mode in ("edge", "fsr"):
-                from edge_upscale import edge_upscale  # needs numpy
-                out = edge_upscale(im, size)
-            elif big is not None:
-                out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
-            else:  # text mode, or AI unavailable
-                out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
+        if mode == "edge":
+            from edge_upscale import edge_upscale  # needs numpy
+            out = edge_upscale(im, size)
+        elif big is not None:
+            out = big.resize(size, Image.LANCZOS)  # match the requested size from the model's fixed scale
+        else:  # text mode, or AI unavailable
+            out = sharpen(im.resize(size, Image.LANCZOS), 120 if mode == "text" else 60)
         k = out.width / im.width
     buf = io.BytesIO()
     out.save(buf, format="PNG")
@@ -439,7 +430,7 @@ def main():
                     help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
                     help="make every page this wide (pt), height follows the image's aspect ratio. Overrides --dpi")
-    ap.add_argument("--mode", choices=list(MODES),
+    ap.add_argument("--mode", choices=[*MODES, *REMOVED_MODES], metavar="{" + ",".join(MODES) + "}",
                     help="how to upscale small images: " +
                          " / ".join(f"{k} = {v}" for k, v in MODES.items()))
     ap.add_argument("--upscale-to", type=int, metavar="PX",
@@ -456,11 +447,9 @@ def main():
                     help="folder holding the models (default: models/ next to this script)")
     ap.add_argument("--list-models", action="store_true",
                     help="list the models in --model-dir with architecture, scale and defaults, then exit")
-    ap.add_argument("--fsr-cli", metavar="PATH",
-                    help="path to FidelityFX_CLI.exe for --mode fsr (default: PATH, then next to this script)")
-    ap.add_argument("--fsr-sharpness", type=float, default=0.2, metavar="STOPS",
-                    help="RCAS sharpness for --mode fsr in stops: 0 = sharpest, +1 halves it "
-                         "(default 0.2). Negative skips RCAS")
+    # Removed --mode fsr options: still accepted so old command lines keep working, but ignored.
+    ap.add_argument("--fsr-cli", help=argparse.SUPPRESS)
+    ap.add_argument("--fsr-sharpness", help=argparse.SUPPRESS)
     ap.add_argument("--tile", type=int, default=256,
                     help="tile size (px) for super-resolution. Lower it if out of memory, 0 disables tiling")
     ap.add_argument("--sort", choices=["name", "mtime"], default="name",
@@ -532,19 +521,14 @@ def process_files(args, files, model_dir, ap):
         args.mode = "screenshot"
     if args.mode and not args.upscale_to and args.scale is None:
         args.upscale_to = 1920
+    if args.mode in REMOVED_MODES:
+        print(f"note: --mode {args.mode} was removed, using --mode {REMOVED_MODES[args.mode]} instead",
+              file=sys.stderr)
+        args.mode = REMOVED_MODES[args.mode]
+    if args.fsr_cli is not None or args.fsr_sharpness is not None:
+        print("note: --fsr-cli and --fsr-sharpness were removed with --mode fsr and are ignored",
+              file=sys.stderr)
     sr = None
-    fsr = None
-    if args.mode == "fsr":
-        from fsr_cli import find_cli, is_windows
-        cli = find_cli(args.fsr_cli, Path(__file__).resolve().parent)
-        if cli is None:
-            print("note: FidelityFX_CLI.exe not found (see --fsr-cli), using --mode edge instead",
-                  file=sys.stderr)
-        elif not is_windows() and not args.fsr_cli:
-            print("note: --mode fsr needs Windows, using --mode edge instead", file=sys.stderr)
-        else:
-            fsr = (cli, args.fsr_sharpness)
-            print(f"FidelityFX CLI: {cli}")
     if args.mode in AI_MODES:
         if args.mode == "comic" and not args.model:
             sr = ComicSR(model_dir, args.tile, target=args.upscale_to, scale=args.scale)
@@ -570,7 +554,7 @@ def process_files(args, files, model_dir, ap):
             ap.error(str(e))
         factor = 1
         if args.mode:
-            r = upscale(io.BytesIO(data), args.mode, sr, target=args.upscale_to, scale=args.scale, fsr=fsr)
+            r = upscale(io.BytesIO(data), args.mode, sr, target=args.upscale_to, scale=args.scale)
             if r:
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
