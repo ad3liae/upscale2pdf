@@ -77,6 +77,8 @@ AI_MODELS = {
     "photo": ["RealESRGAN_x4plus.pth"],
 }
 AI_MODES = set(AI_MODELS) | {"comic"}
+# Modes that no longer exist, mapped to their replacement (fsr needed FidelityFX_CLI.exe on Windows).
+REMOVED_MODES = {"fsr": "edge"}
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 MODEL_EXTS = (".pth", ".safetensors")
 DEFAULTS_FILE = "defaults.json"  # optional, in --model-dir: {"illust": "<model>", "photo": "<model>"}
@@ -428,7 +430,7 @@ def main():
                     help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
                     help="make every page this wide (pt), height follows the image's aspect ratio. Overrides --dpi")
-    ap.add_argument("--mode", choices=list(MODES),
+    ap.add_argument("--mode", choices=[*MODES, *REMOVED_MODES], metavar="{" + ",".join(MODES) + "}",
                     help="how to upscale small images: " +
                          " / ".join(f"{k} = {v}" for k, v in MODES.items()))
     ap.add_argument("--upscale-to", type=int, metavar="PX",
@@ -445,6 +447,9 @@ def main():
                     help="folder holding the models (default: models/ next to this script)")
     ap.add_argument("--list-models", action="store_true",
                     help="list the models in --model-dir with architecture, scale and defaults, then exit")
+    # Removed --mode fsr options: still accepted so old command lines keep working, but ignored.
+    ap.add_argument("--fsr-cli", help=argparse.SUPPRESS)
+    ap.add_argument("--fsr-sharpness", help=argparse.SUPPRESS)
     ap.add_argument("--tile", type=int, default=256,
                     help="tile size (px) for super-resolution. Lower it if out of memory, 0 disables tiling")
     ap.add_argument("--sort", choices=["name", "mtime"], default="name",
@@ -516,6 +521,13 @@ def process_files(args, files, model_dir, ap):
         args.mode = "screenshot"
     if args.mode and not args.upscale_to and args.scale is None:
         args.upscale_to = 1920
+    if args.mode in REMOVED_MODES:
+        print(f"note: --mode {args.mode} was removed, using --mode {REMOVED_MODES[args.mode]} instead",
+              file=sys.stderr)
+        args.mode = REMOVED_MODES[args.mode]
+    if args.fsr_cli is not None or args.fsr_sharpness is not None:
+        print("note: --fsr-cli and --fsr-sharpness were removed with --mode fsr and are ignored",
+              file=sys.stderr)
     sr = None
     if args.mode in AI_MODES:
         if args.mode == "comic" and not args.model:

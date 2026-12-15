@@ -180,6 +180,9 @@ python3 upscale2pdf.py -o out.pdf ./imgs/ --mode edge --scale 2    # every image
 
 Speed: roughly 4 seconds for a 360x200 image to 1920px on a laptop CPU.
 
+`--mode fsr` (AMD FidelityFX CLI on Windows) was removed. It is still accepted and runs as `edge`
+with a note; `--fsr-cli` and `--fsr-sharpness` are ignored.
+
 ## AI super-resolution (`illust` / `photo` / `comic`)
 
 Runs on [spandrel](https://github.com/chaiNNer-org/spandrel) (PyTorch). Uses the GPU via MPS on Apple Silicon or CUDA on NVIDIA, otherwise the CPU (slow). If spandrel or an explicitly selected/default model is missing, it warns and falls back to Lanczos + sharpening. Automatic `comic` selection requires the appropriate model family to be installed, as described below.
