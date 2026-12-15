@@ -1,6 +1,6 @@
 # upscale2pdf
 
-Combine images (PNG/JPEG/GIF/BMP/TIFF/WebP) into a borderless, one-image-per-page PDF. Small images can be upscaled so they stay crisp on high-res screens and projectors. Built on [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf).
+Combine images (PNG/JPEG/GIF/BMP/TIFF/WebP) or rebuild image-based PDFs into a borderless, one-image-per-page PDF. Small images can be upscaled so they stay crisp on high-res screens and projectors. Built on [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf).
 
 ```
 python3 upscale2pdf.py -o out.pdf [inputs...] [options]
@@ -16,12 +16,76 @@ pip install -r requirements.txt
 
 | Option | Default | Description |
 |---|---|---|
-| inputs (positional) | required | Image files or folders. Several can be given; they appear in the order given. Images inside a folder follow `--sort`. Hidden files are skipped |
-| `-o`, `--output` | required | Output PDF path |
+| inputs (positional) | required | Images, folders of images, or explicit PDF files. Inputs appear in the order given. Images inside a folder follow `--sort`. Hidden files and PDFs in folders are skipped |
+| `-o`, `--output` | one output option required | Output PDF path; mutually exclusive with `--output-dir` |
+| `--output-dir DIR` | off | Save individual images instead of a PDF. Keep input filename stems; PNG by default, or JPEG with `--image-format jpeg`. Existing files and duplicate output names are rejected |
 | `--sort name\|mtime` | `name` | Order inside a folder. `name` is natural order (img2 < img10), `mtime` is modification time (capture order) |
 | `--no-fit` | off | Do not ask the viewer to open the PDF fitted to the window. By default the request is added (Acrobat honors it; macOS Preview may ignore it) |
 
-## Smaller PDFs with JPEG compression
+## Rebuild an image-based PDF
+
+Pass a PDF directly to recover the proportions of its embedded images. For example, a
+1650×1903 cover stretched to fill a 612×792 pt page becomes 612×705.84 pt with the first command.
+The second command exports the pages as numbered PNG files.
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py book.pdf -o rebuilt.pdf --width 612
+.\.venv\Scripts\python.exe upscale2pdf.py book.pdf --output-dir .\pages
+```
+
+Each PDF page produces one output page or file (`book-0001.png`, `book-0002.png`, …).
+The PDF page order is preserved, including repeated pages. Use `--width` to give all pages
+the same display width without resampling the images. Without it, page size follows the
+recovered pixels and `--dpi`. Upscaling, sharpening and encoding options work as for images.
+
+| `--pdf-input` | Behavior |
+|---|---|
+| `auto` (default) | Extract the image on single-image pages, honoring rotation and flips. Render pages with multiple images, visible text or other artwork, blank pages, or unsupported images, and report each fallback. |
+| `extract` | Use only the image drawn over the largest area on each page. Discard other artwork and text. Stop with the page number if an image cannot be extracted. |
+| `render` | Rasterize every page as displayed, retaining margins and any stretching. |
+
+Extraction uses the full stored image, ignoring PDF margins and clipping. It cannot correct
+distortion already present in the pixels. Ordinary unmodified JPEGs are copied without
+recompression to PDF output in the default encoding. Rendering uses 144 dpi, capped at
+4096 px on the long side. The result is image-only: bookmarks, interactive links, searchable
+text and other PDF features are not transferred. Use a different path for the output.
+
+## Output individual images
+
+Use `--output-dir` instead of `-o` to save the upscaled images themselves. For photos smaller than
+1920px wide, this makes every output exactly 1920px wide while preserving its aspect ratio:
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py .\imgs --output-dir .\upscaled --mode photo --upscale-to 1920 --image-format jpeg --jpeg-quality 90
+```
+
+`--image-format png` saves lossless PNGs; `auto` also uses PNG in image-folder mode. JPEG output
+uses `.jpg` regardless of the input extension. Files are written one at a time without creating
+a PDF. Source files are never overwritten. Choose a new output directory for another run.
+
+`--upscale-to` only enlarges smaller images: images already at least that wide are not resized.
+`--scale` multiplies each image's own dimensions, so it does not equalize widths of different-sized
+inputs. `--width` sets the PDF page width in points and is not an image resizing option; it is
+rejected with `--output-dir`, along with non-default `--dpi` and `--no-fit`.
+
+## Final sharpening
+
+`--sharpness N` adds sharpening after super-resolution and resizing, before PNG/JPEG encoding.
+It works with image-folder and PDF output, including images that did not need upscaling.
+The range is 0-500 percent: `0` (default) adds nothing, `50` is a light starting point, and larger
+values strengthen edge contrast. The filter is unsharp masking with radius 1.2px and threshold 2.
+Image dimensions and alpha are preserved; this finishing filter supports 8-bit images.
+
+```powershell
+.\.venv\Scripts\python.exe upscale2pdf.py .\imgs --output-dir .\upscaled-sharp --mode photo --upscale-to 1920 --sharpness 50 --image-format png
+```
+
+This is additional sharpening on top of the chosen mode/model's result. It can emphasize noise
+and halos at high settings; `0` preserves the previous behavior, including each mode's built-in
+sharpening. `--fsr-sharpness` remains the separate FSR shader control, where smaller values are
+stronger. PNG saves the sharpened pixels losslessly, but sharpening itself changes the pixels.
+
+## Image encoding (auto, PNG or JPEG)
 
 Upscaling increases pixel count (2x in width/height means 4x as many pixels; 4x means 16x).
 By default, upscaled images are stored losslessly, so the PDF can be much larger than the original
@@ -29,10 +93,13 @@ JPEG files. Use `--image-format jpeg` to re-compress each final image after all 
 
 | Option | Default | Description |
 |---|---|---|
-| `--image-format auto\|jpeg` | `auto` | `auto` keeps the existing output behavior: untouched JPEG inputs are embedded as-is and upscaled images use lossless PNG. `jpeg` re-encodes every page image, including images that did not need upscaling |
+| `--image-format auto\|png\|jpeg` | `auto` | For PDF output, `auto` embeds untouched JPEG inputs as-is and uses lossless PNG for upscaled images. With `--output-dir`, `auto` saves PNGs. `png` losslessly encodes every final image, including decoded JPEG inputs. `jpeg` re-compresses every final image with quality loss |
 | `--jpeg-quality N` | `85` in JPEG mode | JPEG quality from 1 to 100. Requires `--image-format jpeg`. Lower values reduce quality and usually reduce file size; 100 is still lossy |
 
 ```powershell
+# Hybrid comic upscaling, with lossless final image encoding
+.\.venv\Scripts\python.exe upscale2pdf.py -o comic-lossless.pdf .\imgs --mode comic --scale 2 --image-format png
+
 # Hybrid comic upscaling, then JPEG compression of the final images
 .\.venv\Scripts\python.exe upscale2pdf.py -o comic-small.pdf .\imgs --mode comic --scale 2 --image-format jpeg --jpeg-quality 85
 
@@ -40,12 +107,24 @@ JPEG files. Use `--image-format jpeg` to re-compress each final image after all 
 .\.venv\Scripts\python.exe upscale2pdf.py -o compact.pdf .\imgs --image-format jpeg --jpeg-quality 80
 ```
 
-This works with every upscaling mode. Image dimensions, PDF page size and order are preserved;
-source files are never overwritten. Transparent pixels are composited on white because JPEG does
+These options work with every upscaling mode. Image dimensions, PDF page size and order are preserved;
+source files are never overwritten. In JPEG mode, transparent pixels are composited on white because JPEG does
 not support alpha. Grayscale images stay grayscale; RGB images use full chroma resolution (4:4:4)
 to reduce color bleeding around lines and text. JPEG can introduce artifacts around text and
-halftones, and actual size savings depend on the images. Omitting `--image-format jpeg` retains
-the previous output behavior. Input is still image files/folders, not an existing PDF.
+halftones, and actual size savings depend on the images. The default `auto` retains the previous
+output behavior.
+
+PNG mode adds no lossy compression to the final pixels and preserves transparency where supported
+by the PDF encoder. "Lossless" refers to final pixel encoding, not to AI upscaling or resizing, which
+change the image. Converting a JPEG to PNG does not restore detail already lost in the JPEG and
+usually increases size. Upscaled images already use PNG in `auto`, so explicit `png` does not make
+those PDFs smaller. The PDF contains losslessly compressed image streams, not attached `.png` files.
+
+PNG mode preserves RGB, grayscale, palette and alpha images, and 16-bit grayscale inputs. Existing
+PNG data is reused when no orientation change is needed, preserving its bit depth. Pixel formats
+that cannot be converted losslessly through this encoder (such as CMYK or high-bit-depth color TIFF)
+are rejected rather than silently reduced; use `auto` for those inputs. This is not an archival
+round-trip of all source metadata or all source formats. `--jpeg-quality` is only valid in JPEG mode.
 
 ## Page size
 

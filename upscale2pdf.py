@@ -4,6 +4,7 @@ Small images can be upscaled so they stay crisp on high-res screens and projecto
 
 - No margins. Each page has the same aspect ratio and size as its image.
 - By default JPEGs are embedded as-is and PNGs are lossless.
+- --image-format png losslessly encodes final images, including decoded JPEG inputs.
 - --image-format jpeg re-encodes final images with --jpeg-quality (default 85).
 - By default 1 pixel = 1 pt (72 dpi). Change with --dpi.
 - By default the PDF asks the viewer to open with the whole page fitted (--no-fit to disable).
@@ -14,8 +15,10 @@ Usage:
   python3 upscale2pdf.py -o out.pdf ./imgs/                      # images in a folder, natural name order
   python3 upscale2pdf.py -o out.pdf ./imgs/ --sort mtime
   python3 upscale2pdf.py -o out.pdf ./imgs/ --width 1000         # same page width for every page
+  python3 upscale2pdf.py book.pdf -o rebuilt.pdf --width 1920   # use embedded image proportions
   python3 upscale2pdf.py -o out.pdf ./imgs/ --mode screenshot    # upscale small images to >= 1920px
   python3 upscale2pdf.py -o out.pdf ./imgs/ --mode photo --scale 2  # upscale every image x2
+  python3 upscale2pdf.py ./imgs/ --output-dir ./upscaled/ --mode photo --upscale-to 1920
 
 Upscale modes (--mode): by default only images narrower than --upscale-to (default 1920px) are
 upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
@@ -40,7 +43,7 @@ upscaled. With --scale N every image is upscaled by N instead (e.g. --scale 2).
       {"illust": "up4x-latest-conservative", "photo": "4x-UltraSharp"}
     Only use models from trusted sources (.pth files can execute code when loaded).
 
-Requires: pip install img2pdf   (installs Pillow too)
+Requires: pip install -r requirements.txt
 """
 import argparse
 import io
@@ -49,6 +52,7 @@ import logging
 import math
 import re
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 try:
@@ -186,6 +190,33 @@ def flatten(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+def encode_png(data: bytes) -> bytes:
+    """Encode final pixels without quantization, preserving alpha and supported bit depths."""
+    with Image.open(io.BytesIO(data)) as source:
+        orientation = source.getexif().get(274, 1)
+        if source.format == "PNG" and orientation == 1:
+            # Keep original PNG data, including 16-bit RGB that Pillow decodes to 8-bit.
+            return data
+        if source.format == "PNG" and data[24] == 16 and source.mode in ("RGB", "RGBA"):
+            raise ValueError("Cannot rotate 16-bit color PNG losslessly; use --image-format auto")
+        if source.format == "TIFF":
+            bits = source.tag_v2.get(258, (1,))
+            if isinstance(bits, int):
+                bits = (bits,)
+            if max(bits) > 8 and source.mode not in ("I;16", "I;16L", "I;16B"):
+                raise ValueError("Cannot encode this high-bit-depth TIFF losslessly as PNG; "
+                                 "use --image-format auto")
+        im = ImageOps.exif_transpose(source)
+        if im.mode in ("I;16L", "I;16B"):
+            im = im.convert("I;16")
+        if im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
+            raise ValueError(f"Cannot encode {im.mode} pixels losslessly as PNG; "
+                             "use --image-format auto")
+        buf = io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+
 def encode_jpeg(data: bytes, quality: int) -> bytes:
     """Compress the final pixels; preserve orientation and flatten alpha on white."""
     with Image.open(io.BytesIO(data)) as source:
@@ -203,6 +234,19 @@ def encode_jpeg(data: bytes, quality: int) -> bytes:
         # Full chroma resolution helps preserve colored lines and small text.
         im.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
         return buf.getvalue()
+
+
+def image_output_paths(files, output_dir: Path, image_format: str):
+    """Plan image filenames and reject collisions before starting GPU work."""
+    suffix = ".jpg" if image_format == "jpeg" else ".png"
+    targets = [output_dir / (source.stem + suffix) for source in files]
+    names = [target.name.casefold() for target in targets]
+    if len(names) != len(set(names)):
+        raise ValueError("Input filenames produce duplicate output names; use separate output folders")
+    for target in targets:
+        if target.exists():
+            raise ValueError(f"Refusing to overwrite an existing file: {target}")
+    return targets
 
 
 class SR:
@@ -309,12 +353,33 @@ def sharpen(im, percent):
     return im.filter(f)
 
 
-def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
+def sharpen_final(data: bytes, percent: int) -> bytes:
+    """Apply optional unsharp masking to final 8-bit pixels, before output encoding."""
+    if percent == 0:
+        return data
+    with Image.open(io.BytesIO(data)) as source:
+        bits = source.tag_v2.get(258, (8,)) if source.format == "TIFF" else (8,)
+        if isinstance(bits, int):
+            bits = (bits,)
+        if max(bits) > 8 or (source.format == "PNG" and data[24] > 8):
+            raise ValueError("--sharpness supports only 8-bit images; use 0 to preserve higher bit depths")
+        im = ImageOps.exif_transpose(source)
+        if im.mode in ("P", "1") or "transparency" in im.info:
+            im = im.convert("RGBA" if "transparency" in im.info else ("L" if im.mode == "1" else "RGB"))
+        if im.mode not in ("RGB", "RGBA", "L", "LA"):
+            raise ValueError(f"--sharpness does not support {im.mode} pixels")
+        out = sharpen(im, percent)
+        buf = io.BytesIO()
+        out.save(buf, format="PNG")
+        return buf.getvalue()
+
+
+def upscale(source, mode: str, sr, target=None, scale=None, fsr=None):
     """Upscale by a fixed factor (scale) or up to a width (target).
 
     Returns (PNG bytes, factor), or None when nothing needs to be done.
     """
-    im = ImageOps.exif_transpose(Image.open(path))
+    im = ImageOps.exif_transpose(Image.open(source))
     if scale is None and im.width >= target:
         return None
     if im.mode not in ("RGB", "RGBA", "L", "LA"):
@@ -334,7 +399,7 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
             try:
                 out = fsr_upscale(im, size, *fsr)
             except (RuntimeError, OSError) as e:
-                print(f"  ! {e}; using edge for {path.name}", file=sys.stderr)
+                print(f"  ! {e}; using edge instead", file=sys.stderr)
         if out is None:
             if mode in ("edge", "fsr"):
                 from edge_upscale import edge_upscale  # needs numpy
@@ -350,15 +415,26 @@ def upscale(path: Path, mode: str, sr, target=None, scale=None, fsr=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Combine images into a borderless, one-image-per-page PDF")
-    ap.add_argument("inputs", nargs="*", help="image files or folders")
-    ap.add_argument("-o", "--output", help="output PDF")
-    ap.add_argument("--image-format", choices=["auto", "jpeg"], default="auto",
-                    help="PDF image encoding: auto preserves existing behavior; jpeg re-compresses "
-                         "every final image after upscaling (default: auto)")
+    ap = argparse.ArgumentParser(description="Upscale images and save a borderless PDF or individual images")
+    ap.add_argument("inputs", nargs="*", help="image files, image folders, or PDF files in page order")
+    ap.add_argument("--pdf-input", choices=["auto", "extract", "render"], default="auto",
+                    help="PDF pages: auto extracts single images at their original proportions and "
+                         "renders composite pages; extract takes only the largest placed image; "
+                         "render keeps the displayed layout. Output is image-only.")
+    output_group = ap.add_mutually_exclusive_group()
+    output_group.add_argument("-o", "--output", help="output PDF")
+    output_group.add_argument("--output-dir", metavar="DIR", help="save individual images in this folder instead of a PDF; "
+                             "keeps source stems, refuses to overwrite existing files")
+    ap.add_argument("--image-format", choices=["auto", "png", "jpeg"], default="auto",
+                    help="Image encoding: auto preserves existing PDF behavior (PNG for --output-dir); png losslessly "
+                         "encodes final pixels; jpeg re-compresses every final image after "
+                         "upscaling (default: auto)")
     ap.add_argument("--jpeg-quality", type=int, metavar="N",
                     help="JPEG quality 1-100 for --image-format jpeg (default: 85); "
                          "lower values reduce size and quality")
+    ap.add_argument("--sharpness", type=int, default=0, metavar="N",
+                    help="extra final sharpening amount 0-500 percent, after resizing and before "
+                         "encoding; 0 disables it (default: 0)")
     ap.add_argument("--dpi", type=float, default=72.0,
                     help="DPI used to size pages (default 72 = 1px -> 1pt). 144 gives real size for Retina screenshots")
     ap.add_argument("--width", type=float,
@@ -394,6 +470,8 @@ def main():
     args = ap.parse_args()
     model_dir = Path(args.model_dir).expanduser()
 
+    if not 0 <= args.sharpness <= 500:
+        ap.error("--sharpness must be between 0 and 500")
     if args.jpeg_quality is not None:
         if not 1 <= args.jpeg_quality <= 100:
             ap.error("--jpeg-quality must be between 1 and 100")
@@ -405,14 +483,41 @@ def main():
     if args.list_models:
         list_models(model_dir)
         return
-    if not args.inputs or not args.output:
-        ap.error("inputs and -o/--output are required")
+    if not args.inputs or not (args.output or args.output_dir):
+        ap.error("inputs and either -o/--output or --output-dir are required")
+    if args.output_dir and (args.width is not None or args.dpi != 72.0 or args.no_fit):
+        ap.error("--width, --dpi and --no-fit are PDF options; use --upscale-to for image pixel width")
     if args.model and args.mode not in AI_MODES:
         ap.error("--model needs --mode illust, --mode photo or --mode comic")
 
     files = collect(args.inputs, args.sort)
     if not files:
         sys.exit("No images found")
+    if args.output:
+        output = Path(args.output).expanduser()
+        if output.exists() and any(output.samefile(f) for f in files):
+            ap.error("Refusing to overwrite an input file; choose another output path")
+    with ExitStack() as stack:
+        if any(f.suffix.lower() == ".pdf" for f in files):
+            try:
+                from pdf_input import expand_inputs
+            except ImportError as e:
+                ap.error(f"PDF input requires pip install -r requirements.txt ({e})")
+            try:
+                files = expand_inputs(files, args.pdf_input, stack)
+            except ValueError as e:
+                ap.error(str(e))
+        process_files(args, files, model_dir, ap)
+
+
+def process_files(args, files, model_dir, ap):
+    targets = None
+    if args.output_dir:
+        output_dir = Path(args.output_dir).expanduser()
+        try:
+            targets = image_output_paths(files, output_dir, args.image_format)
+        except ValueError as e:
+            ap.error(str(e))
 
     if args.scale is not None:
         if args.scale <= 1:
@@ -450,31 +555,49 @@ def main():
         print(f"note: {args.mode} mode lets the AI invent detail. "
               "Do not use it where the exact content matters.")
 
-    if args.width:
+    if targets is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    elif args.width:
         layout = img2pdf.get_layout_fun(pagesize=(args.width, None))
     else:
         layout = img2pdf.get_fixed_dpi_layout_fun((args.dpi, args.dpi))
     pages = []
     factors = []  # upscale factor per page (page size is based on the original pixel size)
-    for f in files:
-        data = f.read_bytes()
+    for index, f in enumerate(files):
+        try:
+            data = f.read_bytes()
+        except (OSError, ValueError) as e:
+            ap.error(str(e))
         factor = 1
         if args.mode:
-            r = upscale(f, args.mode, sr, target=args.upscale_to, scale=args.scale, fsr=fsr)
+            r = upscale(io.BytesIO(data), args.mode, sr, target=args.upscale_to, scale=args.scale, fsr=fsr)
             if r:
                 data, factor = r
                 print(f"  x{factor:.2f} ({args.mode}): {f.name}")
-        if args.image_format == "jpeg":
+        if args.sharpness:
+            data = sharpen_final(data, args.sharpness)
+        if args.image_format == "png" or (targets is not None and args.image_format == "auto"):
+            data = encode_png(data)
+        elif args.image_format == "jpeg":
             data = encode_jpeg(data, args.jpeg_quality)
+        if targets is not None:
+            with targets[index].open("xb") as output:
+                output.write(data)
+            print(f"  -> {targets[index]}")
+            continue
         try:
             # Try each image on its own and convert only the ones img2pdf rejects
             img2pdf.convert(data, layout_fun=layout, rotation=img2pdf.Rotation.ifvalid)
             pages.append(data)
         except Exception:
-            if args.image_format == "jpeg":
-                raise  # Do not silently replace requested JPEG compression with PNG.
+            if args.image_format != "auto":
+                raise  # Do not silently change explicit encoding or discard PNG transparency.
             pages.append(flatten(data))
         factors.append(factor)
+
+    if targets is not None:
+        print(f"{len(targets)} images -> {output_dir}")
+        return
 
     if not args.width and any(x > 1 for x in factors):
         # img2pdf calls layout_fun once per image, in order, so undo each page's factor in that order
